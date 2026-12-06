@@ -393,9 +393,9 @@ function buildBuildings() {
       if (S.useSel.size && !S.useSel.has(u.name)) { key = 'use:_off'; name = '선택 외'; color = '#d9d9d6'; }
       else { key = 'use:' + u.name; name = u.name; color = u.color; }
     }
-    S.tops.push([ring, zb + h]);
+    S.tops.push([ring, zb + h, null]); const topRef = S.tops[S.tops.length - 1];
     const A = acc[key] || (acc[key] = { pos: [], col: [], name, color, n: 0 });
-    A.n++; nb++;
+    A.n++; nb++; topRef[2] = color;
     const P = ring.map(p => [p[0] - S.o[0], p[1] - S.o[1]]);
     const b0 = zb * ex - 0.5, base = zb * ex;
     // 지붕 형태 결정
@@ -914,28 +914,125 @@ cv.addEventListener('pointerup', ev => {
 });
 $('#secbtn').onclick = () => { clearSection(); S.secMode = true; $('#secbtn').textContent = '첫 점을 클릭하세요…'; tip('지형 위를 두 번 클릭하면 그 사이의 단면을 그립니다.'); };
 function tip(t) { $('#tip').hidden = !t; $('#tip').textContent = t || ''; }
-function clearSection() { S.sec = []; while (helpers.children.length) { const c = helpers.children.pop(); c.geometry?.dispose(); } $('#secsvg').hidden = true; $('#secinfo').innerHTML = ''; }
+function clearSection() { S.sec = []; S.secData = null; while (helpers.children.length) { const c = helpers.children.pop(); c.geometry?.dispose(); } $('#secsvg').hidden = true; $('#secinfo').innerHTML = ''; }
 function marker(p) {
   const ex = +$('#exag').value, m = new THREE.Mesh(new THREE.SphereGeometry((S.diag || 4000) / 400, 16, 12), new THREE.MeshBasicMaterial({ color: '#ff5c8a' }));
   m.position.set(p.lx, p.ly, p.z * ex + 2); helpers.add(m);
 }
-function profile() {
-  const [a, b] = S.sec, ex = +$('#exag').value, N = 300, L = Math.hypot(b.x - a.x, b.y - a.y);
-  const pts = [], pv = [];
-  for (let k = 0; k <= N; k++) { const t = k / N, x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t, z = C.sampleDEM(S.dem, x, y); pts.push([t * L, z]); pv.push(new THREE.Vector3(x - S.o[0], y - S.o[1], (z === z ? z : 0) * ex + 3)); }
-  helpers.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pv), new THREE.LineBasicMaterial({ color: '#ff5c8a' })));
-  const zs = pts.map(p => p[1]).filter(v => v === v), zmin = Math.min(...zs), zmax = Math.max(...zs);
-  let smax = 0; for (let k = 1; k < pts.length; k++) if (pts[k][1] === pts[k][1] && pts[k - 1][1] === pts[k - 1][1]) smax = Math.max(smax, Math.abs(pts[k][1] - pts[k - 1][1]) / (L / N));
-  const W = 320, H = 150, pl = 38, pb = 20, pt = 10, pr = 8;
-  const sx = d => pl + d / L * (W - pl - pr), sy = z => pt + (1 - (z - zmin) / Math.max(1, zmax - zmin)) * (H - pt - pb);
-  const d = pts.filter(p => p[1] === p[1]).map((p, k) => `${k ? 'L' : 'M'}${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join('');
-  const svg = $('#secsvg');
-  svg.innerHTML = `<path d="${d} L${sx(L)},${H - pb} L${pl},${H - pb}Z" fill="rgba(143,211,255,.25)"/><path d="${d}" fill="none" stroke="#8fd3ff" stroke-width="1.8"/>
-   <g fill="#9db4cc" font-size="10" font-family="Pretendard Variable,sans-serif"><text x="${pl - 4}" y="${sy(zmax) + 4}" text-anchor="end">${Math.round(zmax)}</text><text x="${pl - 4}" y="${sy(zmin) + 4}" text-anchor="end">${Math.round(zmin)}</text><text x="${pl}" y="${H - 5}">0</text><text x="${W - pr}" y="${H - 5}" text-anchor="end">${fmt(L)} m</text></g>
-   <line x1="${pl}" y1="${H - pb}" x2="${W - pr}" y2="${H - pb}" stroke="#2a5585"/>`;
-  svg.hidden = false;
-  $('#secinfo').innerHTML = `<span>길이</span><b>${fmt(L)} m</b><span>표고</span><b>${fmt(zmin, 1)} ~ ${fmt(zmax, 1)} m</b><span>고저차</span><b>${fmt(zmax - zmin, 1)} m</b><span>최대 경사</span><b>${fmt(Math.atan(smax) * 180 / Math.PI, 1)}° (${fmt(smax * 100)}%)</b>`;
+function segX(ax, ay, bx, by, cx, cy, dx, dy) {
+  const r1 = bx - ax, r2 = by - ay, s1 = dx - cx, s2 = dy - cy, den = r1 * s2 - r2 * s1;
+  if (Math.abs(den) < 1e-12) return null;
+  const t = ((cx - ax) * s2 - (cy - ay) * s1) / den, u = ((cx - ax) * r2 - (cy - ay) * r1) / den;
+  return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? t : null;
 }
+function crossT(a, b, pts, closed) {
+  const ts = [], n = pts.length, m = closed ? n : n - 1;
+  for (let i = 0; i < m; i++) { const p = pts[i], q = pts[(i + 1) % n]; const t = segX(a.x, a.y, b.x, b.y, p[0], p[1], q[0], q[1]); if (t !== null) ts.push(t); }
+  return ts.sort((x, y) => x - y);
+}
+function sectionData() {
+  const [a, b] = S.sec, L = Math.hypot(b.x - a.x, b.y - a.y), N = Math.min(1500, Math.max(300, Math.round(L / (S.dem.cell * 0.7))));
+  const prof = [];
+  for (let k = 0; k <= N; k++) { const t = k / N; prof.push([t * L, C.sampleDEM(S.dem, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)]); }
+  const blds = [];
+  for (const [ring, top, color] of S.tops || []) {
+    const ts = crossT(a, b, ring, true);
+    if (C.pointInPoly(a.x, a.y, ring)) ts.unshift(0); if (C.pointInPoly(b.x, b.y, ring)) ts.push(1);
+    for (let i = 0; i + 1 < ts.length; i += 2) {
+      const d0 = ts[i] * L, d1 = ts[i + 1] * L; if (d1 - d0 < 0.3) continue;
+      let zb = Infinity; for (let k = 0; k <= 4; k++) { const t = ts[i] + (ts[i + 1] - ts[i]) * k / 4, z = C.sampleDEM(S.dem, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t); if (z === z) zb = Math.min(zb, z); }
+      if (isFinite(zb)) blds.push({ d0, d1, zb, zt: top, color: color || '#bbb' });
+    }
+  }
+  const marks = [];
+  for (const z of S.zones) for (const r of z.rings) for (const t of crossT(a, b, r, true)) marks.push({ d: t * L, label: z.role === '기타' ? '구역계' : z.role + ' 경계', color: z.color, kind: 'zone' });
+  for (const e of S.ents) {
+    const c = S.cats[e.layer];
+    if (e.type !== 'POLY' || (c !== 'waterLine' && c !== 'water' && c !== 'road' && c !== 'roadArea')) continue;
+    for (const t of crossT(a, b, e.pts, e.closed)) marks.push({ d: t * L, label: c.startsWith('water') ? '하천' : '도로', color: c.startsWith('water') ? '#3d85c6' : '#8a8a8a', kind: c });
+  }
+  // 가까운 같은 종류 표시는 하나로
+  marks.sort((p, q) => p.d - q.d);
+  const mk = [];
+  for (const m of marks) {
+    if (m.kind === 'zone') { const near = mk.find(x => x.kind === 'zone' && Math.abs(x.d - m.d) < 3); if (near) { if (near.label !== m.label) { near.label = '기정·변경 경계'; near.color = S.zones.find(z => z.role === '변경')?.color || near.color; } continue; } }
+    const last = mk.filter(x => x.label === m.label).pop(); if (!last || m.d - last.d > (m.kind === 'zone' ? 3 : 25)) mk.push(m);
+  }
+  return { a, b, L, prof, blds, marks: mk };
+}
+function drawSection(cvs, D, vex, scale = 1) {
+  const W = cvs.width, H = cvs.height, g = cvs.getContext('2d');
+  const zs = D.prof.map(p => p[1]).filter(v => v === v);
+  let zmin = Math.min(...zs), zmax = Math.max(...zs, ...D.blds.map(b => b.zt));
+  const ml = 64 * scale, mr = 24 * scale, mt = 74 * scale, mb = 46 * scale, pw = W - ml - mr, ph = H - mt - mb;
+  if (!vex) vex = Math.max(1, Math.min(10, Math.round((D.L / pw) / ((zmax - zmin) * 1.25 / ph))));
+  // 수직 과장 적용: 가로 축척 기준으로 높이 범위 결정
+  const hx = D.L / pw, zr = ph * hx / vex, zmid = (zmin + zmax) / 2;
+  let z0 = Math.min(zmin - (zmax - zmin) * 0.08, zmid - zr / 2); const z1 = z0 + Math.max(zr, (zmax - zmin) * 1.15);
+  const X = d => ml + d / D.L * pw, Y = z => mt + (1 - (z - z0) / (z1 - z0)) * ph;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  // 눈금
+  const nice = v => { const p = 10 ** Math.floor(Math.log10(v)), f = v / p; return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p; };
+  const dz = nice((z1 - z0) / 6), dd = nice(D.L / 8);
+  g.font = `${12 * scale}px "Pretendard Variable",sans-serif`; g.lineWidth = 1 * scale;
+  for (let z = Math.ceil(z0 / dz) * dz; z <= z1; z += dz) { g.strokeStyle = '#e6e9ee'; g.beginPath(); g.moveTo(ml, Y(z)); g.lineTo(W - mr, Y(z)); g.stroke(); g.fillStyle = '#5b6573'; g.textAlign = 'right'; g.fillText(`EL.${Math.round(z)}`, ml - 6 * scale, Y(z) + 4 * scale); }
+  for (let d = 0; d <= D.L + 1e-6; d += dd) { g.strokeStyle = '#eef0f3'; g.beginPath(); g.moveTo(X(d), mt); g.lineTo(X(d), mt + ph); g.stroke(); g.fillStyle = '#5b6573'; g.textAlign = 'center'; g.fillText(`${Math.round(d)}`, X(d), mt + ph + 16 * scale); }
+  g.textAlign = 'right'; g.fillText('(m)', W - mr, mt + ph + 32 * scale);
+  // 지형
+  const P = D.prof.filter(p => p[1] === p[1]);
+  const grd = g.createLinearGradient(0, mt, 0, mt + ph); grd.addColorStop(0, '#cdbd94'); grd.addColorStop(1, '#a58f63');
+  g.beginPath(); g.moveTo(X(P[0][0]), Y(z0)); for (const p of P) g.lineTo(X(p[0]), Y(p[1])); g.lineTo(X(P[P.length - 1][0]), Y(z0)); g.closePath(); g.fillStyle = grd; g.fill();
+  g.beginPath(); P.forEach((p, i) => i ? g.lineTo(X(p[0]), Y(p[1])) : g.moveTo(X(p[0]), Y(p[1]))); g.strokeStyle = '#3f6b2a'; g.lineWidth = 2.2 * scale; g.stroke();
+  // 건물
+  for (const b of D.blds) { const x0 = X(b.d0), x1 = Math.max(X(b.d1), x0 + 1.5 * scale); g.fillStyle = b.color; g.fillRect(x0, Y(b.zt), x1 - x0, Y(b.zb) - Y(b.zt)); g.strokeStyle = 'rgba(0,0,0,.55)'; g.lineWidth = 0.8 * scale; g.strokeRect(x0, Y(b.zt), x1 - x0, Y(b.zb) - Y(b.zt)); }
+  // 표시 (구역계·하천·도로)
+  const zAt = d => { const k = Math.min(P.length - 1, Math.max(0, Math.round(d / D.L * (D.prof.length - 1)))); const v = D.prof[k][1]; return v === v ? v : zmin; };
+  let lastX = -1e9, row = 0;
+  for (const m of D.marks) {
+    const x = X(m.d), yz = Y(zAt(m.d));
+    if (m.kind === 'zone') { g.setLineDash([6 * scale, 4 * scale]); g.strokeStyle = m.color; g.lineWidth = 1.6 * scale; g.beginPath(); g.moveTo(x, mt - 6 * scale); g.lineTo(x, yz); g.stroke(); g.setLineDash([]); }
+    else { g.fillStyle = m.color; g.beginPath(); g.moveTo(x, yz - 3 * scale); g.lineTo(x - 5 * scale, yz - 13 * scale); g.lineTo(x + 5 * scale, yz - 13 * scale); g.closePath(); g.fill(); }
+    row = x - lastX < 70 * scale ? (row + 1) % 2 : 0; lastX = x;
+    g.fillStyle = m.color; g.textAlign = 'center'; g.font = `600 ${11.5 * scale}px "Pretendard Variable",sans-serif`;
+    g.fillText(m.label, x, (m.kind === 'zone' ? mt - 10 * scale : yz - 17 * scale) - row * 13 * scale);
+  }
+  // 제목·A/A'
+  g.fillStyle = '#0a2540'; g.textAlign = 'left'; g.font = `700 ${16 * scale}px "Pretendard Variable",sans-serif`;
+  g.fillText(`단면 A–A′   길이 ${fmt(D.L)} m · 고저차 ${fmt(Math.max(...zs) - Math.min(...zs), 1)} m · 수직 과장 ${vex}배`, ml, 22 * scale);
+  g.font = `700 ${14 * scale}px "Pretendard Variable",sans-serif`; g.fillStyle = '#ff2a6d';
+  g.fillText('A', ml, mt - 8 * scale); g.textAlign = 'right'; g.fillText('A′', W - mr, mt - 8 * scale);
+  g.strokeStyle = '#9aa3ad'; g.lineWidth = 1 * scale; g.strokeRect(ml, mt, pw, ph);
+  return vex;
+}
+function profile() {
+  const D = sectionData(), ex = +$('#exag').value;
+  const pv = D.prof.map(([d, z]) => { const t = d / D.L; return new THREE.Vector3(D.a.lx + (D.b.lx - D.a.lx) * t, D.a.ly + (D.b.ly - D.a.ly) * t, (z === z ? z : 0) * ex + 3); });
+  helpers.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pv), new THREE.LineBasicMaterial({ color: '#ff5c8a' })));
+  S.secData = D;
+  const zs = D.prof.map(p => p[1]).filter(v => v === v);
+  let smax = 0; for (let k = 1; k < D.prof.length; k++) { const p = D.prof[k], q = D.prof[k - 1]; if (p[1] === p[1] && q[1] === q[1]) smax = Math.max(smax, Math.abs(p[1] - q[1]) / (p[0] - q[0])); }
+  $('#secinfo').innerHTML = `<span>길이</span><b>${fmt(D.L)} m</b><span>표고</span><b>${fmt(Math.min(...zs), 1)} ~ ${fmt(Math.max(...zs), 1)} m</b><span>최대 경사</span><b>${fmt(Math.atan(smax) * 180 / Math.PI, 1)}° (${fmt(smax * 100)}%)</b><span>지나는 건물</span><b>${D.blds.length}동</b>`;
+  $('#secopen').hidden = false; openSection();
+}
+function openSection() {
+  if (!S.secData) return;
+  $('#secpanel').hidden = false;
+  const c = $('#seccv'), r = c.getBoundingClientRect(), dpr = Math.min(2, devicePixelRatio);
+  c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
+  const v = drawSection(c, S.secData, +$('#secvex').value || 0, dpr);
+  if (!+$('#secvex').value) $('#secauto').textContent = `자동 (${v}배)`;
+}
+$('#secopen').onclick = openSection;
+$('#secclose').onclick = () => { $('#secpanel').hidden = true; };
+$('#secvex').onchange = openSection;
+$('#secclear').onclick = () => { clearSection(); $('#secpanel').hidden = true; $('#secopen').hidden = true; $('#secbtn').textContent = '단면 그리기 (지형에서 두 점 클릭)'; };
+new ResizeObserver(() => { if (!$('#secpanel').hidden) openSection(); }).observe($('#secpanel'));
+$('#secsave').onclick = async () => {
+  const c = document.createElement('canvas'); c.width = 2400; c.height = 800;
+  drawSection(c, S.secData, +$('#secvex').value || 0, 2);
+  const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+  saveFile(`${baseName()}_단면도_${stamp()}.png`, blob);
+};
 
 // ---------- 건물 포함 지표면(DSM) ----------
 function makeDSM() {
@@ -997,6 +1094,12 @@ function applyVP() {
   cam.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(hf / 2) * hh / w)); cam.near = 0.3; cam.updateProjectionMatrix();
   vpMarker.visible = false;
 }
+$('#vpclear').onclick = () => {
+  if (S.vpOn) { $('#vpon').checked = false; $('#vpon').onchange(); }
+  S.vp = null; S.vs = null; S.vpPick = false; S.vpAzSet = false;
+  $('#vpon').disabled = true; $('#vson').checked = false; $('#vsinfo').innerHTML = ''; $('#vpbtn').textContent = '조망점 찍기 (지형 클릭)';
+  drawVPMarker(); drawTexture(); tip('');
+};
 $('#vpon').onchange = () => {
   S.vpOn = $('#vpon').checked;
   if (S.vpOn) { S.camSave = { p: cam.position.clone(), t: ctl.target.clone() }; ctl.enabled = false; applyVP(); tip('조망점 시점입니다. 화면을 드래그하면 둘러볼 수 있고, 체크를 끄면 원래 화면으로 돌아갑니다.'); setTimeout(() => tip(''), 5000); }
