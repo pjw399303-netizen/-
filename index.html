@@ -201,6 +201,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 #empty p{margin:0;font-size:14px}
 #bar{position:absolute;left:0;right:0;bottom:0;display:flex;gap:16px;flex-wrap:wrap;padding:7px 12px;background:rgba(10,37,64,.82);color:#dbe8f5;font-size:12px;font-variant-numeric:tabular-nums}
 #busy{position:absolute;left:50%;top:18px;transform:translateX(-50%);background:var(--sea);color:#fff;padding:9px 16px;border-radius:24px;font-size:13px;box-shadow:0 6px 24px rgba(0,0,0,.25)}
+#views{position:absolute;left:12px;top:12px;display:flex;gap:4px;flex-wrap:wrap}#views button{min-height:34px;padding:5px 10px;font-size:12.5px;background:rgba(10,37,64,.85);border-color:rgba(143,211,255,.35)}
 #tip{position:absolute;right:12px;top:12px;background:rgba(10,37,64,.85);color:#fff;font-size:12px;padding:8px 10px;border-radius:8px;max-width:260px}
 @media (max-width:760px){#app{grid-template-columns:1fr;grid-template-rows:55vh 1fr}#view{grid-row:1}#side{grid-row:2}body{overflow:auto}}
 </style>
@@ -221,7 +222,8 @@ button:disabled{opacity:.45;cursor:not-allowed}
   </div>
   <div id="busy" hidden></div>
   <div id="tip" hidden></div>
-  <div id="bar"><span id="b-crs">좌표계 —</span><span>더블클릭: 그 지점으로 이동·확대</span><span id="b-xy">X — Y —</span><span id="b-z">표고 —</span><span id="b-n"></span></div>
+  <div id="views" role="toolbar" aria-label="시점"><button data-v="home" title="전체 보기">전체</button><button data-v="top" title="위에서">평면</button><button data-v="n" title="북쪽에서 보기">북</button><button data-v="s" title="남쪽에서 보기">남</button><button data-v="e" title="동쪽에서 보기">동</button><button data-v="w" title="서쪽에서 보기">서</button></div>
+  <div id="bar"><span id="b-crs">좌표계 —</span><span>왼쪽 드래그: 회전 · 오른쪽 드래그: 이동 · 휠: 마우스 위치로 확대 · 더블클릭: 그 지점으로 · 화살표 키: 이동</span><span id="b-xy">X — Y —</span><span id="b-z">표고 —</span><span id="b-n"></span></div>
 </main>
 </div>
 <script type="module" src="./app.js"></script>

@@ -29,7 +29,11 @@ scene.background = new THREE.Color('#e6edf3');
 const cam = new THREE.PerspectiveCamera(38, 1, 2, 120000);
 cam.up.set(0, 0, 1); cam.position.set(-1500, -2500, 1500);
 const ctl = new OrbitControls(cam, cv);
-ctl.enableDamping = true; ctl.dampingFactor = 0.12; ctl.maxPolarAngle = Math.PI * 0.495;
+ctl.enableDamping = true; ctl.dampingFactor = 0.12; ctl.maxPolarAngle = Math.PI;
+ctl.zoomToCursor = true; ctl.screenSpacePanning = true; ctl.zoomSpeed = 1.3; ctl.rotateSpeed = 0.8; ctl.panSpeed = 1.1;
+ctl.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+ctl.listenToKeyEvents(window); ctl.keyPanSpeed = 40;
+cv.addEventListener('contextmenu', e => e.preventDefault());
 const hemi = new THREE.HemisphereLight('#eef4fb', '#6b6150', 0.9); scene.add(hemi);
 const sun = new THREE.DirectionalLight('#fff4e2', 2.2); scene.add(sun); scene.add(sun.target);
 sun.shadow.mapSize.set(4096, 4096); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 1.5;
@@ -494,6 +498,10 @@ for (const [id, k] of [['#f-floor', 'fFloor'], ['#f-use', 'fUse'], ['#f-hgt', 'f
 // ---------- 브이월드 API (직접 운영하는 사이트에서만 동작) ----------
 try { $('#vwkey').value = localStorage.getItem('vwkey') || ''; $('#vwdom').value = localStorage.getItem('vwdom') || ''; } catch (e) { }
 if (!$('#vwdom').value) $('#vwdom').value = location.origin.startsWith('http') ? location.origin : '';
+async function vwGet(url) {
+  try { const r = await fetch(url); if (r.ok) { const j = await r.json(); if (j && j.response) return j; } } catch (e) { }
+  return jsonp(url);
+}
 function jsonp(url) {
   return new Promise((res, rej) => {
     const cb = 'vw_' + Math.random().toString(36).slice(2), s = document.createElement('script');
@@ -520,19 +528,25 @@ $('#vwbtn').onclick = async () => {
       let page = 1, pages = 1;
       do {
         const url = `https://api.vworld.kr/req/data?service=data&request=GetFeature&data=LT_C_SPBD&key=${encodeURIComponent(key)}&domain=${encodeURIComponent(dom)}&format=json&errorFormat=json&size=1000&page=${page}&geometry=true&attribute=true&crs=EPSG:4326&geomFilter=BOX(${lo0},${la0},${lo1},${la1})`;
-        const r = (await jsonp(url)).response;
+        const r = (await vwGet(url)).response;
         if (r.status === 'NOT_FOUND') break;
-        if (r.status !== 'OK') throw new Error(r.error?.text || r.status);
+        if (r.status !== 'OK') throw new Error(`브이월드 응답 오류 [${r.error?.code || r.status}] ${r.error?.text || ''} (인증키·서비스 URL을 확인하세요)`);
         for (const f of r.result.featureCollection.features) { const id = f.properties?.bd_mgt_sn || f.id || JSON.stringify(f.geometry.coordinates[0]?.[0]); if (seen.has(id)) continue; seen.add(id); feats.push(f); }
         pages = +(r.page?.total || 1); page++;
       } while (page <= pages && page <= 30);
     }
-    setIndex(feats, 4326, '브이월드');
+    if (!feats.length) throw new Error('브이월드에서 받은 건물이 0개입니다. 인증키의 서비스 URL과 사용 API(데이터 API) 설정을 확인하세요.');
     const k = Object.keys(feats[0]?.properties || {});
-    S.fFloor = k.find(x => /gro_flo_co/i.test(x)) || S.fFloor; S.fUse = k.find(x => /bdtyp_cd/i.test(x)) || S.fUse;
+    S.fFloor = k.find(x => /gro_flo_co/i.test(x)) || k.find(x => /flo_?co|flr|층/i.test(x)) || '';
+    S.fUse = k.find(x => /bdtyp_cd/i.test(x)) || k.find(x => /bdtyp|purps|용도|prpos/i.test(x)) || '';
+    S.fHgt = '';
+    setIndex(feats, 4326, '브이월드');
     $('#f-floor').value = S.fFloor; $('#f-use').value = S.fUse; $('#bcolor').value = 'use';
     buildBuildings(); busy();
-    $('#vwinfo').textContent = `건물 ${fmt(feats.length)}개의 용도·층수를 받았습니다.`;
+    let hit = 0, tot = 0;
+    for (const e of S.ents) if (S.cats[e.layer] === 'building' && e.type === 'POLY' && e.pts.length > 2) { tot++; if (matchShp(C.centroid(C.cleanRing(e.pts)))) hit++; }
+    const ex = feats[0].properties || {};
+    $('#vwinfo').textContent = `받은 건물 ${fmt(feats.length)}개 · 도면 건물 ${fmt(tot)}동 중 ${fmt(hit)}동 연결 · 층수 필드: ${S.fFloor || '없음'} · 용도 필드: ${S.fUse || '없음'} · 예시: ${Object.entries(ex).slice(0, 8).map(([p, q]) => p + '=' + String(q).slice(0, 10)).join(', ')}`;
   } catch (e) { console.error(e); busy(); $('#vwinfo').textContent = '실패: ' + e.message; }
 };
 
@@ -729,13 +743,24 @@ function buildWalls() {
   S.walls = grp; root.add(grp);
 }
 
+// ---------- 시점 버튼 ----------
+function setView(k) {
+  if (!S.dem) return;
+  const D = S.dem, ex = +$('#exag').value, diag = S.diag || 4000, zc = (D.zmin + D.zmax) / 2 * ex;
+  const t = new THREE.Vector3(0, 0, zc), r = diag * 0.95;
+  const dirs = { home: [-0.3, -0.85, 0.55], top: [0, -0.001, 1.15], s: [0, -0.9, 0.45], n: [0, 0.9, 0.45], e: [0.9, 0, 0.45], w: [-0.9, 0, 0.45] };
+  const d = dirs[k] || dirs.home;
+  ctl.target.copy(t); cam.position.set(t.x + d[0] * r, t.y + d[1] * r, t.z + d[2] * r); ctl.update(); updateSun();
+}
+$('#views').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setView(b.dataset.v); });
+
 // ---------- 카메라·태양 ----------
 function frameCamera() {
   const D = S.dem, ex = +$('#exag').value, W = D.bbox[2] - D.bbox[0], H = D.bbox[3] - D.bbox[1], diag = Math.hypot(W, H);
   const zc = (D.zmin + D.zmax) / 2 * ex;
   ctl.target.set(0, 0, zc);
   cam.position.set(-0.3 * diag, -0.85 * diag, zc + 0.55 * diag);
-  ctl.maxDistance = diag * 4; ctl.minDistance = 20;
+  ctl.maxDistance = diag * 8; ctl.minDistance = 3;
   cam.near = Math.max(1, diag / 5000); cam.far = 120000; cam.updateProjectionMatrix();
   S.diag = diag;
 }
