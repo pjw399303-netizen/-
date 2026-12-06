@@ -512,8 +512,10 @@ function setIndex(features, src, label) {
   const sample = k => { for (const p of polys) { const v = p.p[k]; if (v !== undefined && v !== null && String(v).trim() !== '') return String(v).slice(0, 12); } return ''; };
   const pick = (re) => keys.find(k => re.test(k)) || '';
   S.fFloor = S.fFloor && keys.includes(S.fFloor) ? S.fFloor : pick(/GRND_?FLR|GRO_?FLO|지상층|층수|FLR_?CO|A26/i);
-  S.fUse = S.fUse && keys.includes(S.fUse) ? S.fUse : (pick(/BDTYP|MAIN_?PURPS|USEAPR|PRPOS|용도|A9$|A10$/i) || detectUse(polys, keys));
+  S.fUse = S.fUse && keys.includes(S.fUse) ? S.fUse : (pick(/^usability$|BDTYP|MAIN_?PURPS|PURPS_?CD|PRPOS|용도|^A9$|^A10$/i) || detectUse(polys, keys));
   S.fHgt = S.fHgt && keys.includes(S.fHgt) ? S.fHgt : pick(/^HEIGHT|HGT|높이|A16$/i);
+  if (S.fHgt) { const v = polys.slice(0, 600).map(p => parseFloat(p.p[S.fHgt])).filter(q => q === q); if (!v.length || v.filter(q => q > 0).length / v.length < 0.3) S.fHgt = ''; }
+  if (S.fUse && /useapr|_day$|date/i.test(S.fUse)) S.fUse = detectUse(polys, keys);
   const opts = sel => '<option value="">(사용 안 함)</option>' + keys.map(k => `<option value="${esc(k)}" ${k === sel ? 'selected' : ''}>${esc(k)}${sample(k) ? ' — ' + esc(sample(k)) : ''}</option>`).join('');
   $('#f-floor').innerHTML = opts(S.fFloor); $('#f-use').innerHTML = opts(S.fUse); $('#f-hgt').innerHTML = opts(S.fHgt);
   $('#shpbox').hidden = false;
@@ -524,7 +526,7 @@ function setIndex(features, src, label) {
 function detectUse(polys, keys) {
   let best = '', bs = 0;
   for (const k of keys) {
-    if (/mgt_sn|_no$|^id$|pnu|sn$/i.test(k)) continue;
+    if (/mgt_sn|_no$|^id$|pnu|sn$|day|date|area|rat$/i.test(k)) continue;
     let n = 0, hit = 0;
     for (const p of polys) { const v = p.p[k]; if (v === undefined || v === null || String(v).trim() === '') continue; n++; const s = String(v).trim(); if (/^(0[1-9]|1\d|2[0-8])\d{3}$/.test(s) || /주택|근린|시설|공장|창고|아파트|교회|학교|축사/.test(s)) hit++; if (n > 400) break; }
     const sc = n ? hit / n : 0; if (sc > 0.6 && sc > bs) { bs = sc; best = k; }
@@ -589,8 +591,9 @@ $('#vwbtn').onclick = async () => {
     const ks = new Set(); for (const f of feats.slice(0, 800)) for (const x of Object.keys(f.properties || {})) ks.add(x);
     const k = [...ks];
     S.fFloor = k.find(x => /gro_flo_co|grnd_?flr/i.test(x)) || k.find(x => /flo_?co|flr|층|a26$/i.test(x)) || '';
-    S.fUse = k.find(x => /bdtyp_cd|purps_?nm|prpos_?nm|purps|prpos|용도|^a10$|^a9$/i.test(x)) || '';
+    S.fUse = k.find(x => /^usability$/i.test(x)) || k.find(x => /bdtyp_cd|purps|prpos|용도|^a10$|^a9$/i.test(x) && !/useapr|day|date/i.test(x)) || '';
     S.fHgt = k.find(x => /^height$|hgt|높이|^a16$/i.test(x)) || '';
+    if (S.fHgt) { const v = feats.slice(0, 600).map(f => parseFloat(f.properties?.[S.fHgt])).filter(q => q === q); if (!v.length || v.filter(q => q > 0).length / v.length < 0.3) S.fHgt = ''; }
     setIndex(feats, 4326, used === 'LT_C_BLDGINFO' ? '브이월드 건물통합정보' : '브이월드 도로명주소 건물');
     if (!S.fUse) { S.fUse = detectUse(S.shpIdx.polys, k); $('#f-use').value = S.fUse; }
     $('#f-floor').value = S.fFloor; $('#f-use').value = S.fUse; $('#f-hgt').value = S.fHgt; $('#bcolor').value = 'use';
