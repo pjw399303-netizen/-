@@ -62,6 +62,14 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .ltab input[type=number]{min-height:28px;padding:3px 4px;width:48px;font-size:12px}
 .ltab select{min-height:28px;padding:2px 4px;font-size:12px}
 .code{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--mut)}
+.uselg{display:grid;gap:4px;background:#0d2c4c;border-radius:10px;padding:10px}
+.ulh{font-size:12.5px;color:var(--mut)}
+.ulreset{background:transparent;border:1px solid rgba(143,211,255,.45);color:var(--sky);border-radius:8px;min-height:36px;font-weight:600}
+.uli{display:grid;grid-template-columns:18px 1fr auto;gap:10px;align-items:center;text-align:left;background:transparent;border:1px solid transparent;border-radius:8px;min-height:36px;padding:6px 8px;font-size:13.5px}
+.uli i{width:14px;height:14px;border-radius:50%;display:block}
+.uli b{color:var(--mut);font-weight:500;font-variant-numeric:tabular-nums}
+.uli.on{background:rgba(143,211,255,.14);border-color:rgba(143,211,255,.5)}
+.uli.dim{opacity:.45}
 .legend{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:12.5px}
 .legend i{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:6px;border:1px solid rgba(255,255,255,.25)}
 .zone{background:var(--sea2);border-radius:9px;padding:9px;display:grid;gap:7px}
@@ -128,7 +136,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 
   <details id="d-terr"><summary>3. 지형 표현</summary>
   <div class="pane">
-    <label class="hint">바탕<select id="base"><option value="white">흰색 명암</option><option value="elev">표고 색</option><option value="slope">경사도 분석</option><option value="ortho">항공사진</option></select></label>
+    <label class="hint">바탕<select id="base"><option value="white">흰색 명암</option><option value="natural">자연색 (도면 자료로 생성)</option><option value="elev">표고 색</option><option value="slope">경사도 분석</option><option value="ortho">항공사진</option></select></label>
     <div class="sl">음영 굽기<input type="range" id="hs" min="0" max="1" step="0.05" value="0.6"><output></output></div>
     <div class="sl">수직 과장<input type="range" id="exag" min="1" max="3" step="0.1" value="1"><output></output></div>
     <div class="grid2">
@@ -140,6 +148,9 @@ button:disabled{opacity:.45;cursor:not-allowed}
       <label class="chk"><input type="checkbox" id="o-bld" checked>건물</label>
     </div>
     <div class="legend" id="slopeleg" hidden></div>
+    <div class="hint">자연색: 경사·높이로 숲과 들을 나누고, 수치지형도의 논·밭 기호, 하천, 도로를 칠해 위성사진처럼 만든 이미지입니다(실제 사진 아님).</div>
+    <button id="satbtn" disabled>브이월드 위성영상 입히기 (내 사이트·인증키)</button>
+    <div class="hint" id="satinfo"></div>
   </div></details>
 
   <details id="d-zone"><summary>4. 구역계 <small id="s-zone"></small></summary>
@@ -156,6 +167,17 @@ button:disabled{opacity:.45;cursor:not-allowed}
     <button id="secbtn" disabled>단면 그리기 (지형에서 두 점 클릭)</button>
     <svg id="secsvg" viewBox="0 0 320 150" hidden></svg>
     <div class="kv" id="secinfo"></div>
+    <b style="font-size:13px;margin-top:6px">조망점 분석</b>
+    <button id="vpbtn" disabled>조망점 찍기 (지형 클릭)</button>
+    <div class="sl">방위<input type="range" id="vpaz" min="0" max="359" step="1" value="0"><output></output></div>
+    <div class="sl">상하각<input type="range" id="vptilt" min="-45" max="45" step="1" value="0"><output></output></div>
+    <div class="sl">화각<input type="range" id="vpfov" min="15" max="100" step="1" value="60"><output></output></div>
+    <div class="sl">눈높이 m<input type="range" id="vph" min="1" max="50" step="0.5" value="1.6"><output></output></div>
+    <label class="chk"><input type="checkbox" id="vpon" disabled>조망점 시점으로 보기 (드래그로 둘러보기, 휠로 화각)</label>
+    <label class="chk"><input type="checkbox" id="vson">가시권 표시 (노랑: 보임, 남색: 안 보임)</label>
+    <div class="row"><label class="chk" style="flex:1"><input type="checkbox" id="vssec" checked>화각 안만</label><label class="hint" style="flex:1">반경 m<input type="number" id="vsr" value="2000" min="200" max="8000" step="100"></label></div>
+    <div class="kv" id="vsinfo"></div>
+    <b style="font-size:13px;margin-top:6px">일조</b>
     <label class="chk"><input type="checkbox" id="sunon">일조 모드 (날짜·시각의 실제 태양 위치)</label>
     <div class="grid2"><label class="hint">날짜<input type="date" id="sdate"></label><label class="hint">시각 <span id="stime-o"></span><input type="range" id="stime" min="6" max="19" step="0.25" value="12"></label></div>
     <div class="kv" id="suninfo"></div>
@@ -223,7 +245,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
   <div id="busy" hidden></div>
   <div id="tip" hidden></div>
   <div id="views" role="toolbar" aria-label="시점"><button data-v="home" title="전체 보기">전체</button><button data-v="top" title="위에서">평면</button><button data-v="n" title="북쪽에서 보기">북</button><button data-v="s" title="남쪽에서 보기">남</button><button data-v="e" title="동쪽에서 보기">동</button><button data-v="w" title="서쪽에서 보기">서</button></div>
-  <div id="bar"><span id="b-crs">좌표계 —</span><span>왼쪽 드래그: 회전 · 오른쪽 드래그: 이동 · 휠: 마우스 위치로 확대 · 더블클릭: 그 지점으로 · 화살표 키: 이동</span><span id="b-xy">X — Y —</span><span id="b-z">표고 —</span><span id="b-n"></span></div>
+  <div id="bar"><span id="b-crs">좌표계 —</span><span>왼쪽 드래그: 회전 · 오른쪽 드래그 / 휠 누르고 드래그 / 스페이스+드래그: 이동 · 휠: 확대 · 더블클릭: 그 지점으로</span><span id="b-xy">X — Y —</span><span id="b-z">표고 —</span><span id="b-n"></span></div>
 </main>
 </div>
 <script type="module" src="./app.js"></script>

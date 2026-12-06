@@ -34,6 +34,16 @@ ctl.zoomToCursor = true; ctl.screenSpacePanning = true; ctl.zoomSpeed = 1.3; ctl
 ctl.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
 ctl.listenToKeyEvents(window); ctl.keyPanSpeed = 40;
 cv.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
+let spaceDown = false;
+const typing = () => /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName || '');
+window.addEventListener('keydown', e => { if (e.code === 'Space' && !typing()) { e.preventDefault(); if (!spaceDown) { spaceDown = true; ctl.mouseButtons.LEFT = THREE.MOUSE.PAN; cv.style.cursor = 'grab'; } } });
+window.addEventListener('keyup', e => { if (e.code === 'Space') { spaceDown = false; ctl.mouseButtons.LEFT = THREE.MOUSE.ROTATE; cv.style.cursor = ''; } });
+ctl.addEventListener('end', () => {
+  if (!S.dem || S.vpOn) return;
+  const b = cv.getBoundingClientRect(), p = pickDEM({ clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 });
+  if (p) ctl.target.set(p.lx, p.ly, p.z * +$('#exag').value);
+});
 const hemi = new THREE.HemisphereLight('#eef4fb', '#6b6150', 0.9); scene.add(hemi);
 const sun = new THREE.DirectionalLight('#fff4e2', 2.2); scene.add(sun); scene.add(sun.target);
 sun.shadow.mapSize.set(4096, 4096); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 1.5;
@@ -65,7 +75,7 @@ function resize() {
 new ResizeObserver(resize).observe(cv);
 const hq = () => $('#hq').checked;
 function renderFrame() { if (hq()) composer.render(); else renderer.render(scene, cam); }
-renderer.setAnimationLoop(() => { ctl.update(); renderFrame(); });
+renderer.setAnimationLoop(() => { if (!S.vpOn) ctl.update(); renderFrame(); });
 
 // ---------- 파일 불러오기 ----------
 const drop = $('#drop');
@@ -244,7 +254,7 @@ async function build() {
     S.o = [Math.round((D.bbox[0] + D.bbox[2]) / 20) * 10, Math.round((D.bbox[1] + D.bbox[3]) / 20) * 10];
     S.ll = proj4(C.PROJ[S.epsg], C.PROJ[4326], [S.o[0], S.o[1]]);
     busy('음영·표고·경사 계산 중…'); await tick();
-    makeRasters(); setupTexture();
+    makeRasters(); setupTexture(); S.natC = null; S.farm = null; S.vs = null; S.vp = null; drawVPMarker && drawVPMarker();
     busy('지형 메시 만드는 중…'); await tick();
     buildTerrain();
     if (S.orthos.length) { busy('항공사진 맞추는 중…'); await tick(); await loadOrthos(); if (S.orC) $('#base').value = 'ortho'; }
@@ -254,7 +264,7 @@ async function build() {
     buildBuildings(); drawTexture(); buildWalls();
     frameCamera(); updateSun();
     S.built = true; $('#empty').hidden = true;
-    for (const id of ['#vwbtn', '#rebuild', '#secbtn', '#shotbtn', '#x3dm', '#xdae', '#xglb', '#xobj', '#xtex']) $(id).disabled = false;
+    for (const id of ['#satbtn', '#vpbtn', '#vwbtn', '#rebuild', '#secbtn', '#shotbtn', '#x3dm', '#xdae', '#xglb', '#xobj', '#xtex']) $(id).disabled = false;
     info(); busy();
     $('#d-load').open = false; $('#d-terr').open = true;
   } catch (e) { console.error(e); busy('만들지 못했습니다: ' + e.message, 1); }
@@ -359,7 +369,7 @@ function buildBuildings() {
   S.groups = {};
   const ex = +$('#exag').value, fh = +$('#fh').value || 3.3, byUse = $('#bcolor').value === 'use' && S.shpIdx;
   const roofAuto = $('#roof').value === 'auto', ws = +$('#wshade').value;
-  const acc = {}; let nb = 0;
+  const acc = {}; let nb = 0; S.tops = []; S.useCnt = {}; S.useSel = S.useSel || new Set();
   for (const e of S.ents) {
     if (S.cats[e.layer] !== 'building' || e.type !== 'POLY') continue;
     const bs = S.bset[e.layer]; if (!bs || !bs.on) continue;
@@ -375,9 +385,15 @@ function buildBuildings() {
         const fl = parseFloat(m[S.fFloor]), hg = parseFloat(m[S.fHgt]);
         if (hg > 0 && hg < 600) { h = hg; fromShp = true; } else if (fl > 0 && fl < 200) { h = fl * fh; fromShp = true; }
         use = C.useCategory(m[S.fUse]).name;
-        if (byUse) { const u = C.useCategory(m[S.fUse]); key = 'use:' + u.name; name = u.name; color = u.color; }
       }
     }
+    if (byUse) {
+      const u = use ? C.useCategory(use) : { name: '기타', color: '#616161' };
+      S.useCnt[u.name] = (S.useCnt[u.name] || 0) + 1;
+      if (S.useSel.size && !S.useSel.has(u.name)) { key = 'use:_off'; name = '선택 외'; color = '#d9d9d6'; }
+      else { key = 'use:' + u.name; name = u.name; color = u.color; }
+    }
+    S.tops.push([ring, zb + h]);
     const A = acc[key] || (acc[key] = { pos: [], col: [], name, color, n: 0 });
     A.n++; nb++;
     const P = ring.map(p => [p[0] - S.o[0], p[1] - S.o[1]]);
@@ -434,9 +450,26 @@ function buildBuildings() {
       l.visible = m.visible; edgeG.add(l);
     }
   }
-  S.nb = nb; info();
-  $('#legend').innerHTML = Object.values(acc).sort((p, q) => q.n - p.n).map(a => `<span><i style="background:${esc(a.color)}"></i>${esc(a.name)} <span class="code">${a.n}</span></span>`).join('');
+  S.nb = nb; info(); makeDSM(); if (S.vp) scheduleVS();
+  renderLegend(acc, byUse);
 }
+function renderLegend(acc, byUse) {
+  const box = $('#legend');
+  if (!byUse) {
+    box.className = 'legend';
+    box.innerHTML = Object.values(acc).sort((p, q) => q.n - p.n).map(a => `<span><i style="background:${esc(a.color)}"></i>${esc(a.name)} <span class="code">${a.n}</span></span>`).join('');
+    return;
+  }
+  box.className = 'uselg';
+  const order = C.USE_CAT.map(u => u[0]).filter(n => S.useCnt[n]);
+  box.innerHTML = `<div class="ulh">건물 용도 · 복수 선택</div><button class="ulreset" type="button">원래 색으로 보기</button>` +
+    order.map(n => { const col = C.USE_CAT.find(u => u[0] === n)[2], on = S.useSel.has(n); return `<button type="button" class="uli${on ? ' on' : ''}${S.useSel.size && !on ? ' dim' : ''}" data-u="${esc(n)}" aria-pressed="${on}"><i style="background:${col}"></i><span>${esc(n)}</span><b>${fmt(S.useCnt[n])}</b></button>`; }).join('');
+}
+$('#legend').addEventListener('click', e => {
+  if (e.target.closest('.ulreset')) { S.useSel.clear(); buildBuildings(); return; }
+  const b = e.target.closest('.uli'); if (!b) return;
+  const n = b.dataset.u; S.useSel.has(n) ? S.useSel.delete(n) : S.useSel.add(n); buildBuildings();
+});
 for (const id of ['#roof', '#edges']) $(id).addEventListener('change', () => S.built && buildBuildings());
 $('#wshade').addEventListener('change', () => S.built && buildBuildings());
 $('#o-bld').onchange = () => { for (const m of Object.values(S.groups)) m.visible = $('#o-bld').checked; for (const l of edgeG.children) l.visible = $('#o-bld').checked; };
@@ -474,11 +507,12 @@ function setIndex(features, src, label) {
     for (let gx = Math.floor(a[0] / cell); gx <= Math.floor(a[2] / cell); gx++) for (let gy = Math.floor(a[1] / cell); gy <= Math.floor(a[3] / cell); gy++) { const k = gx + ',' + gy; (grid.get(k) || grid.set(k, []).get(k)).push(id); }
   }
   S.shpIdx = { polys, grid, cell };
-  const keys = Object.keys(features.find(f => f.properties)?.properties || {});
+  const ks = new Set(); for (const f of features.slice(0, 800)) for (const k of Object.keys(f.properties || {})) ks.add(k);
+  const keys = [...ks];
   const sample = k => { for (const p of polys) { const v = p.p[k]; if (v !== undefined && v !== null && String(v).trim() !== '') return String(v).slice(0, 12); } return ''; };
   const pick = (re) => keys.find(k => re.test(k)) || '';
   S.fFloor = S.fFloor && keys.includes(S.fFloor) ? S.fFloor : pick(/GRND_?FLR|GRO_?FLO|지상층|층수|FLR_?CO|A26/i);
-  S.fUse = S.fUse && keys.includes(S.fUse) ? S.fUse : pick(/BDTYP|MAIN_?PURPS|USEAPR|PRPOS|용도|A9$|A10$/i);
+  S.fUse = S.fUse && keys.includes(S.fUse) ? S.fUse : (pick(/BDTYP|MAIN_?PURPS|USEAPR|PRPOS|용도|A9$|A10$/i) || detectUse(polys, keys));
   S.fHgt = S.fHgt && keys.includes(S.fHgt) ? S.fHgt : pick(/^HEIGHT|HGT|높이|A16$/i);
   const opts = sel => '<option value="">(사용 안 함)</option>' + keys.map(k => `<option value="${esc(k)}" ${k === sel ? 'selected' : ''}>${esc(k)}${sample(k) ? ' — ' + esc(sample(k)) : ''}</option>`).join('');
   $('#f-floor').innerHTML = opts(S.fFloor); $('#f-use').innerHTML = opts(S.fUse); $('#f-hgt').innerHTML = opts(S.fHgt);
@@ -486,6 +520,15 @@ function setIndex(features, src, label) {
   $('#shpinfo').textContent = `${label}: 범위 안 건물 ${fmt(polys.length)}개 · 원본 좌표 EPSG:${src}`;
   if (S.fUse) $('#bcolor').value = 'use';
   $('#d-layer').open = true;
+}
+function detectUse(polys, keys) {
+  let best = '', bs = 0;
+  for (const k of keys) {
+    let n = 0, hit = 0;
+    for (const p of polys) { const v = p.p[k]; if (v === undefined || v === null || String(v).trim() === '') continue; n++; const s = String(v).trim(); if (/^(0[1-9]|1\d|2[0-8])\d{3}$/.test(s) || /주택|근린|시설|공장|창고|아파트|교회|학교|축사/.test(s)) hit++; if (n > 400) break; }
+    const sc = n ? hit / n : 0; if (sc > 0.6 && sc > bs) { bs = sc; best = k; }
+  }
+  return best;
 }
 function outer(g) { if (!g) return []; if (g.type === 'Polygon') return [g.coordinates[0]]; if (g.type === 'MultiPolygon') return g.coordinates.map(p => p[0]); return []; }
 function matchShp([x, y]) {
@@ -536,7 +579,8 @@ $('#vwbtn').onclick = async () => {
       } while (page <= pages && page <= 30);
     }
     if (!feats.length) throw new Error('브이월드에서 받은 건물이 0개입니다. 인증키의 서비스 URL과 사용 API(데이터 API) 설정을 확인하세요.');
-    const k = Object.keys(feats[0]?.properties || {});
+    const ks = new Set(); for (const f of feats.slice(0, 800)) for (const x of Object.keys(f.properties || {})) ks.add(x);
+    const k = [...ks];
     S.fFloor = k.find(x => /gro_flo_co/i.test(x)) || k.find(x => /flo_?co|flr|층/i.test(x)) || '';
     S.fUse = k.find(x => /bdtyp_cd/i.test(x)) || k.find(x => /bdtyp|purps|용도|prpos/i.test(x)) || '';
     S.fHgt = '';
@@ -545,7 +589,7 @@ $('#vwbtn').onclick = async () => {
     buildBuildings(); busy();
     let hit = 0, tot = 0;
     for (const e of S.ents) if (S.cats[e.layer] === 'building' && e.type === 'POLY' && e.pts.length > 2) { tot++; if (matchShp(C.centroid(C.cleanRing(e.pts)))) hit++; }
-    const ex = feats[0].properties || {};
+    const ex = (feats.find(f => f.properties && f.properties[S.fUse]) || feats[0]).properties || {};
     $('#vwinfo').textContent = `받은 건물 ${fmt(feats.length)}개 · 도면 건물 ${fmt(tot)}동 중 ${fmt(hit)}동 연결 · 층수 필드: ${S.fFloor || '없음'} · 용도 필드: ${S.fUse || '없음'} · 예시: ${Object.entries(ex).slice(0, 8).map(([p, q]) => p + '=' + String(q).slice(0, 10)).join(', ')}`;
   } catch (e) { console.error(e); busy(); $('#vwinfo').textContent = '실패: ' + e.message; }
 };
@@ -604,29 +648,36 @@ function drawTexture() {
   if (mode === 'elev') g.drawImage(S.elC, ddx, ddy, dw, dh);
   else if (mode === 'slope') g.drawImage(S.slC, ddx, ddy, dw, dh);
   else if (ortho) g.drawImage(S.orC, 0, 0);
+  else if (mode === 'natural') {
+    if (!S.natC) makeNatural();
+    g.drawImage(S.natC, ddx, ddy, dw, dh);
+    for (const [r, k] of farmPolys()) { g.fillStyle = k === 'a' ? 'rgba(146,168,92,.92)' : 'rgba(170,152,104,.92)'; g.beginPath(); r.forEach((p, i) => { const [x, y] = W2C(p[0], p[1]); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.closePath(); g.fill(); g.strokeStyle = 'rgba(90,100,60,.5)'; g.lineWidth = Math.max(1, 0.6 * ppm); g.stroke(); }
+  }
+  const nat = mode === 'natural';
   const hs = +$('#hs').value;
-  if (hs > 0) { g.globalCompositeOperation = 'multiply'; g.globalAlpha = ortho ? hs * 0.6 : hs; g.drawImage(S.hsC, ddx, ddy, dw, dh); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1; }
+  if (hs > 0) { g.globalCompositeOperation = 'multiply'; g.globalAlpha = ortho || nat ? hs * 0.6 : hs; g.drawImage(S.hsC, ddx, ddy, dw, dh); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1; }
   const path = (pts, close) => { g.beginPath(); pts.forEach((p, k) => { const [x, y] = W2C(p[0], p[1]); k ? g.lineTo(x, y) : g.moveTo(x, y); }); if (close) g.closePath(); };
   const lw = m => Math.max(1, m * ppm);
   const each = (cat, fn) => { for (const e of S.ents) if (S.cats[e.layer] === cat && e.type === 'POLY') fn(e); };
   g.lineJoin = g.lineCap = 'round';
   if ($('#o-veg').checked) { g.strokeStyle = 'rgba(60,105,55,.45)'; g.lineWidth = lw(0.6); each('veg', e => { path(e.pts, e.closed); g.stroke(); }); }
   if ($('#o-water').checked) {
-    g.fillStyle = ortho ? 'rgba(70,140,200,.35)' : '#9cc9ec'; each('water', e => { if (e.closed) { path(e.pts, 1); g.fill(); } });
-    g.strokeStyle = '#3d85c6'; g.lineWidth = lw(1); each('waterLine', e => { path(e.pts, e.closed); g.stroke(); });
+    g.fillStyle = ortho ? 'rgba(70,140,200,.35)' : nat ? '#4a7f9e' : '#9cc9ec'; each('water', e => { if (e.closed) { path(e.pts, 1); g.fill(); } });
+    g.strokeStyle = nat ? '#3f7393' : '#3d85c6'; g.lineWidth = lw(nat ? 2 : 1); each('waterLine', e => { path(e.pts, e.closed); g.stroke(); });
   }
   if ($('#o-road').checked) {
-    g.fillStyle = ortho ? 'rgba(220,220,220,.35)' : '#d3d3d0'; each('roadArea', e => { if (e.closed) { path(e.pts, 1); g.fill(); } });
-    g.strokeStyle = ortho ? 'rgba(235,235,235,.75)' : '#7b7b78'; g.lineWidth = lw(0.9); each('road', e => { path(e.pts, e.closed); g.stroke(); });
+    g.fillStyle = ortho ? 'rgba(220,220,220,.35)' : nat ? '#a9a8a2' : '#d3d3d0'; each('roadArea', e => { if (e.closed) { path(e.pts, 1); g.fill(); } });
+    g.strokeStyle = ortho ? 'rgba(235,235,235,.75)' : nat ? '#b9b8b2' : '#7b7b78'; g.lineWidth = lw(nat ? 2.5 : 0.9); each('road', e => { path(e.pts, e.closed); g.stroke(); });
   }
   if ($('#o-cont').checked) {
     for (const e of S.ents) if (S.cats[e.layer] === 'contour' && e.type === 'POLY') {
       const idx = /7114$/.test(e.layer) || (e.elev % 25 === 0);
-      g.strokeStyle = ortho ? `rgba(255,255,255,${idx ? .4 : .2})` : `rgba(110,82,55,${idx ? .55 : .3})`; g.lineWidth = lw(idx ? 1 : 0.5);
+      g.strokeStyle = ortho || nat ? `rgba(255,255,255,${idx ? .3 : .14})` : `rgba(110,82,55,${idx ? .55 : .3})`; g.lineWidth = lw(idx ? 1 : 0.5);
       path(e.pts, e.closed); g.stroke();
     }
   }
   if ($('#o-adm').checked) { g.setLineDash([lw(8), lw(4)]); g.strokeStyle = '#555'; g.lineWidth = lw(1.2); each('boundary', e => { path(e.pts, e.closed); g.stroke(); }); g.setLineDash([]); }
+  if (S.vs) { g.drawImage(S.vs, ddx, ddy, dw, dh); }
   // 구역계: 면 → 편입·제척 → 선
   for (const z of S.zones) if (z.fill > 0) { g.fillStyle = hexA(z.color, z.fill); for (const r of z.rings) { path(r, 1); g.fill(); } }
   if (S.diff) for (const [k, mp] of [['exc', S.diff.exc], ['inc', S.diff.inc]]) {
@@ -844,6 +895,7 @@ cv.addEventListener('dblclick', ev => {
 let downAt = null;
 cv.addEventListener('pointerdown', ev => { downAt = [ev.clientX, ev.clientY]; });
 cv.addEventListener('pointerup', ev => {
+  if (S.vpPick && downAt && Math.hypot(ev.clientX - downAt[0], ev.clientY - downAt[1]) <= 5) { const p = pickDEM(ev); if (p) { S.vpPick = false; setVP(p); } return; }
   if (!S.secMode || !downAt || Math.hypot(ev.clientX - downAt[0], ev.clientY - downAt[1]) > 5) return;
   const p = pickDEM(ev); if (!p) return;
   S.sec.push(p); marker(p);
@@ -873,6 +925,187 @@ function profile() {
   svg.hidden = false;
   $('#secinfo').innerHTML = `<span>길이</span><b>${fmt(L)} m</b><span>표고</span><b>${fmt(zmin, 1)} ~ ${fmt(zmax, 1)} m</b><span>고저차</span><b>${fmt(zmax - zmin, 1)} m</b><span>최대 경사</span><b>${fmt(Math.atan(smax) * 180 / Math.PI, 1)}° (${fmt(smax * 100)}%)</b>`;
 }
+
+// ---------- 건물 포함 지표면(DSM) ----------
+function makeDSM() {
+  const D = S.dem; if (!D) return;
+  const z = D.z.slice();
+  for (const [ring, top] of S.tops || []) {
+    let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+    for (const p of ring) { a0 = Math.min(a0, p[0]); a1 = Math.max(a1, p[0]); b0 = Math.min(b0, p[1]); b1 = Math.max(b1, p[1]); }
+    const i0 = Math.max(0, Math.floor((a0 - D.x0) / D.cell)), i1 = Math.min(D.nx - 1, Math.ceil((a1 - D.x0) / D.cell));
+    const j0 = Math.max(0, Math.floor((b0 - D.y0) / D.cell)), j1 = Math.min(D.ny - 1, Math.ceil((b1 - D.y0) / D.cell));
+    let hit = false;
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (C.pointInPoly(D.x0 + i * D.cell, D.y0 + j * D.cell, ring)) { const k = j * D.nx + i; if (!(z[k] >= top)) z[k] = top; hit = true; }
+    if (!hit) { const [cx, cy] = C.centroid(ring); const i = Math.round((cx - D.x0) / D.cell), j = Math.round((cy - D.y0) / D.cell); if (i >= 0 && j >= 0 && i < D.nx && j < D.ny) { const k = j * D.nx + i; if (!(z[k] >= top)) z[k] = top; } }
+  }
+  S.dsm = z;
+}
+
+// ---------- 조망점·가시권 ----------
+S.vp = null; S.vpOn = false; S.vpPick = false;
+const vpMarker = new THREE.Group(); scene.add(vpMarker);
+$('#vpbtn').onclick = () => { S.vpPick = true; S.secMode = false; tip('조망점으로 쓸 지점을 지형 위에서 클릭하세요.'); $('#vpbtn').textContent = '지점을 클릭하세요…'; };
+function setVP(p) {
+  S.vp = { x: p.x, y: p.y, z: p.z };
+  if (!S.vpAzSet) {
+    const z = S.zones.find(q => q.role === '변경') || S.zones[0];
+    let tx = S.o[0], ty = S.o[1];
+    if (z && z.rings[0]) [tx, ty] = C.centroid(z.rings[0]);
+    let az = Math.atan2(tx - p.x, ty - p.y) * 180 / Math.PI; if (az < 0) az += 360;
+    if (Math.hypot(tx - p.x, ty - p.y) > 5) $('#vpaz').value = Math.round(az);
+  }
+  $('#vpon').disabled = false; $('#vpbtn').textContent = '조망점 다시 찍기'; tip('');
+  for (const r of document.querySelectorAll('#d-ana .sl output')) r.textContent = r.previousElementSibling.value;
+  drawVPMarker(); scheduleVS(); if (S.vpOn) applyVP();
+}
+function drawVPMarker() {
+  while (vpMarker.children.length) { const c = vpMarker.children.pop(); c.geometry?.dispose(); }
+  if (!S.vp) return;
+  const ex = +$('#exag').value, s = (S.diag || 4000) / 300, z0 = S.vp.z * ex;
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(s * 0.12, s * 0.12, s * 3, 8), new THREE.MeshBasicMaterial({ color: '#ff5c8a' }));
+  pole.rotation.x = Math.PI / 2; pole.position.set(S.vp.x - S.o[0], S.vp.y - S.o[1], z0 + s * 1.5); vpMarker.add(pole);
+  const az = THREE.MathUtils.degToRad(+$('#vpaz').value), fov = THREE.MathUtils.degToRad(+$('#vpfov').value), L = s * 25;
+  const pts = [new THREE.Vector3(0, 0, 0)];
+  for (let k = 0; k <= 16; k++) { const a = az - fov / 2 + fov * k / 16; pts.push(new THREE.Vector3(Math.sin(a) * L, Math.cos(a) * L, 0)); }
+  pts.push(new THREE.Vector3(0, 0, 0));
+  const fan = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: '#ff5c8a' }));
+  fan.position.set(S.vp.x - S.o[0], S.vp.y - S.o[1], z0 + s * 3); vpMarker.add(fan);
+  vpMarker.visible = !S.vpOn;
+}
+function applyVP() {
+  if (!S.vp) return;
+  const ex = +$('#exag').value, h = +$('#vph').value || 1.6;
+  const az = THREE.MathUtils.degToRad(+$('#vpaz').value), tl = THREE.MathUtils.degToRad(+$('#vptilt').value);
+  let base = S.vp.z;
+  if (S.dsm) { const D = S.dem, k = Math.round((S.vp.y - D.y0) / D.cell) * D.nx + Math.round((S.vp.x - D.x0) / D.cell); if (S.dsm[k] > base + 2) base = S.dsm[k]; }
+  const pos = new THREE.Vector3(S.vp.x - S.o[0], S.vp.y - S.o[1], base * ex + h);
+  const dir = new THREE.Vector3(Math.sin(az) * Math.cos(tl), Math.cos(az) * Math.cos(tl), Math.sin(tl));
+  cam.position.copy(pos); cam.lookAt(pos.clone().add(dir));
+  const w = cv.clientWidth, hh = cv.clientHeight, hf = THREE.MathUtils.degToRad(+$('#vpfov').value);
+  cam.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(hf / 2) * hh / w)); cam.near = 0.3; cam.updateProjectionMatrix();
+  vpMarker.visible = false;
+}
+$('#vpon').onchange = () => {
+  S.vpOn = $('#vpon').checked;
+  if (S.vpOn) { S.camSave = { p: cam.position.clone(), t: ctl.target.clone() }; ctl.enabled = false; applyVP(); tip('조망점 시점입니다. 화면을 드래그하면 둘러볼 수 있고, 체크를 끄면 원래 화면으로 돌아갑니다.'); setTimeout(() => tip(''), 5000); }
+  else { ctl.enabled = true; cam.fov = 38; cam.near = Math.max(1, (S.diag || 4000) / 5000); cam.updateProjectionMatrix(); if (S.camSave) { cam.position.copy(S.camSave.p); ctl.target.copy(S.camSave.t); } vpMarker.visible = true; tip(''); }
+};
+for (const id of ['#vpaz', '#vptilt', '#vpfov', '#vph']) $(id).addEventListener('input', () => { S.vpAzSet = true; drawVPMarker(); if (S.vpOn) applyVP(); if (id !== '#vptilt') scheduleVS(); });
+let vpDrag = null;
+cv.addEventListener('pointerdown', e => { if (S.vpOn) { vpDrag = [e.clientX, e.clientY, +$('#vpaz').value, +$('#vptilt').value]; cv.setPointerCapture(e.pointerId); } });
+cv.addEventListener('pointermove', e => {
+  if (!S.vpOn || !vpDrag) return;
+  let az = (vpDrag[2] - (e.clientX - vpDrag[0]) * 0.15) % 360; if (az < 0) az += 360;
+  $('#vpaz').value = Math.round(az); $('#vptilt').value = Math.max(-45, Math.min(45, Math.round(vpDrag[3] + (e.clientY - vpDrag[1]) * 0.15)));
+  $('#vpaz').dispatchEvent(new Event('input'));
+});
+cv.addEventListener('pointerup', () => { vpDrag = null; });
+cv.addEventListener('wheel', e => { if (!S.vpOn) return; e.preventDefault(); const f = $('#vpfov'); f.value = Math.max(15, Math.min(100, +f.value + Math.sign(e.deltaY) * 3)); f.dispatchEvent(new Event('input')); }, { passive: false });
+let vsT = 0;
+function scheduleVS() { clearTimeout(vsT); vsT = setTimeout(() => { computeVS(); drawTexture(); }, 160); }
+$('#vson').onchange = scheduleVS; $('#vsr').addEventListener('change', scheduleVS); $('#vssec').onchange = scheduleVS;
+function computeVS() {
+  S.vs = null;
+  if (!S.vp || !$('#vson').checked || !S.dem) { $('#vsinfo').innerHTML = ''; return; }
+  const D = S.dem, Z = S.dsm || D.z, R = +$('#vsr').value;
+  const k0 = Math.round((S.vp.y - D.y0) / D.cell) * D.nx + Math.round((S.vp.x - D.x0) / D.cell), roof = Z[k0] > S.vp.z + 2 ? Z[k0] : S.vp.z;
+  const eye = roof + (+$('#vph').value || 1.6);
+  const out = new Uint8Array(D.nx * D.ny);
+  const sector = $('#vssec').checked, az = +$('#vpaz').value, fov = +$('#vpfov').value;
+  const nr = Math.min(4000, Math.ceil(2 * Math.PI * R / D.cell));
+  const step = D.cell * 0.7;
+  let vis = 0, all = 0;
+  for (let r = 0; r < nr; r++) {
+    const ang = 360 * r / nr;
+    if (sector) { let d = Math.abs(((ang - az) % 360 + 540) % 360 - 180); if (d > fov / 2) continue; }
+    const s = Math.sin(ang * Math.PI / 180), c = Math.cos(ang * Math.PI / 180);
+    let maxS = -Infinity;
+    for (let d = step; d <= R; d += step) {
+      const x = S.vp.x + s * d, y = S.vp.y + c * d;
+      const i = Math.round((x - D.x0) / D.cell), j = Math.round((y - D.y0) / D.cell);
+      if (i < 0 || j < 0 || i >= D.nx || j >= D.ny) break;
+      const k = j * D.nx + i, zt = Z[k]; if (zt !== zt) break;
+      if (k === k0) continue;
+      const sl = (zt - eye) / d;
+      if (!out[k]) { out[k] = sl >= maxS ? 2 : 1; all++; if (out[k] === 2) vis++; }
+      else if (out[k] === 1 && sl >= maxS) { out[k] = 2; vis++; }
+      if (sl > maxS) maxS = sl;
+    }
+  }
+  const cvs = document.createElement('canvas'); cvs.width = D.nx; cvs.height = D.ny;
+  const g = cvs.getContext('2d'), id = g.createImageData(D.nx, D.ny);
+  for (let j = 0; j < D.ny; j++) for (let i = 0; i < D.nx; i++) {
+    const v = out[j * D.nx + i]; if (!v) continue; const p = ((D.ny - 1 - j) * D.nx + i) * 4;
+    if (v === 2) id.data.set([255, 214, 0, 95], p); else id.data.set([25, 35, 70, 105], p);
+  }
+  g.putImageData(id, 0, 0); S.vs = cvs;
+  const ca = D.cell * D.cell;
+  $('#vsinfo').innerHTML = `<span>보이는 면적</span><b>${fmt(vis * ca / 1e4, 1)} ha (${fmt(all ? vis / all * 100 : 0, 0)}%)</b><span>분석 범위</span><b>반경 ${fmt(R)} m${sector ? ' · 화각 안' : ' · 360°'}</b><span>눈높이</span><b>지면 + ${$('#vph').value} m (건물 포함)</b>`;
+}
+
+// ---------- 자연색 지형 (도면 자료로 생성) ----------
+function makeNatural() {
+  const D = S.dem, { nx, ny, z, cell } = D;
+  const c = document.createElement('canvas'); c.width = nx; c.height = ny;
+  const g = c.getContext('2d'), id = g.createImageData(nx, ny);
+  const hash = (i, j) => { let h = (i * 374761393 + j * 668265263) ^ 0x5bd1e995; h = (h ^ (h >>> 13)) * 1274126177; return ((h ^ (h >>> 16)) >>> 0) / 4294967295; };
+  const vn = (x, y) => { const i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, s = t => t * t * (3 - 2 * t); const a = hash(i, j), b = hash(i + 1, j), cc = hash(i, j + 1), d = hash(i + 1, j + 1); return a + (b - a) * s(u) + (cc - a) * s(v) + (a - b - cc + d) * s(u) * s(v); };
+  const noise = (x, y) => 0.5 * vn(x / 3, y / 3) + 0.3 * vn(x / 9, y / 9) + 0.2 * vn(x / 25, y / 25);
+  const rel = new Float32Array(nx * ny);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const v = z[j * nx + i], p = ((ny - 1 - j) * nx + i) * 4; if (v !== v) continue;
+    const gz = (a, b) => { const q = z[Math.min(ny - 1, Math.max(0, b)) * nx + Math.min(nx - 1, Math.max(0, a))]; return q === q ? q : v; };
+    const sl = Math.atan(Math.hypot(gz(i + 1, j) - gz(i - 1, j), gz(i, j + 1) - gz(i, j - 1)) / (2 * cell)) * 180 / Math.PI;
+    const n = noise(i * cell / 2, j * cell / 2), low = Math.max(0, Math.min(1, (D.zmin + (D.zmax - D.zmin) * 0.22 - v) / ((D.zmax - D.zmin) * 0.12)));
+    const open = Math.max(0, Math.min(1, (6 - sl) / 5)) * low;
+    const fr = [34 + 40 * n, 58 + 48 * n, 30 + 26 * n], fd = [150 + 25 * n, 150 + 20 * n, 100 + 15 * n];
+    for (let q = 0; q < 3; q++) id.data[p + q] = fr[q] * (1 - open) + fd[q] * open;
+    id.data[p + 3] = 255;
+  }
+  g.putImageData(id, 0, 0);
+  S.natC = c;
+}
+function farmPolys() {
+  if (S.farm) return S.farm;
+  const syms = S.ents.filter(e => e.type === 'POINT' && /^D001521[12]/i.test(e.layer));
+  const polys = S.ents.filter(e => e.type === 'POLY' && e.closed && /^D0015112/i.test(e.layer));
+  S.farm = [];
+  for (const p of polys) {
+    const r = C.cleanRing(p.pts); let kind = null;
+    for (const s of syms) if (C.pointInPoly(s.x, s.y, r)) { kind = /5211$/.test(s.layer) ? 'a' : 'b'; break; }
+    if (kind) S.farm.push([r, kind]);
+  }
+  return S.farm;
+}
+
+// ---------- 브이월드 위성영상 (내 사이트·인증키) ----------
+$('#satbtn').onclick = async () => {
+  const key = $('#vwkey').value.trim(); if (!key) { $('#satinfo').textContent = '2번의 브이월드 인증키 칸에 키를 먼저 넣어 주세요.'; $('#d-layer').open = true; return; }
+  const [x0, y0, x1, y1] = S.dem.bbox, T = proj4(C.PROJ[S.epsg], C.PROJ[4326]), B = proj4(C.PROJ[4326], C.PROJ[S.epsg]);
+  const cs = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(p => T.forward(p));
+  const lo0 = Math.min(...cs.map(p => p[0])), lo1 = Math.max(...cs.map(p => p[0])), la0 = Math.min(...cs.map(p => p[1])), la1 = Math.max(...cs.map(p => p[1]));
+  const Z = Math.max(12, Math.min(18, Math.round(Math.log2(156543 * Math.cos(la0 * Math.PI / 180) / (1 / S.ppm)))));
+  const tx = lo => (lo + 180) / 360 * 2 ** Z, ty = la => (1 - Math.log(Math.tan(la * Math.PI / 180) + 1 / Math.cos(la * Math.PI / 180)) / Math.PI) / 2 * 2 ** Z;
+  const lon = x => x / 2 ** Z * 360 - 180, lat = y => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / 2 ** Z))) * 180 / Math.PI;
+  const X0 = Math.floor(tx(lo0)), X1 = Math.floor(tx(lo1)), Y0 = Math.floor(ty(la1)), Y1 = Math.floor(ty(la0));
+  const jobs = []; for (let X = X0; X <= X1; X++) for (let Y = Y0; Y <= Y1; Y++) jobs.push([X, Y]);
+  const c = document.createElement('canvas'); c.width = S.tw; c.height = S.th; const g = c.getContext('2d');
+  let done = 0, fail = 0;
+  const load = ([X, Y]) => new Promise(res => {
+    const im = new Image(); im.crossOrigin = 'anonymous';
+    im.onload = () => { const nw = B.forward([lon(X), lat(Y)]), se = B.forward([lon(X + 1), lat(Y + 1)]); const [px, py] = W2C(nw[0], nw[1]), [qx, qy] = W2C(se[0], se[1]); g.drawImage(im, px, py, qx - px, qy - py); done++; busy(`위성영상 받는 중… ${done}/${jobs.length}`); res(); };
+    im.onerror = () => { fail++; res(); };
+    im.src = `https://api.vworld.kr/req/wmts/1.0.0/${encodeURIComponent(key)}/Satellite/${Z}/${Y}/${X}.jpeg`;
+  });
+  busy(`위성영상 받는 중… 0/${jobs.length}`);
+  for (let k = 0; k < jobs.length; k += 8) await Promise.all(jobs.slice(k, k + 8).map(load));
+  busy();
+  if (!done) { $('#satinfo').textContent = '위성영상을 받지 못했습니다. claude.ai 안에서는 외부 접속이 막혀 있고, 내 사이트에서는 인증키의 서비스 URL·2D지도 API 설정을 확인하세요.'; return; }
+  try { g.getImageData(0, 0, 1, 1); } catch (e) { $('#satinfo').textContent = '브이월드가 영상 사용을 허용하지 않아(CORS) 지형에 입힐 수 없습니다. 정사영상 TIF를 넣는 방식을 쓰세요.'; return; }
+  S.orC = c; $('#base').value = 'ortho'; drawTexture();
+  $('#satinfo').textContent = `위성영상 타일 ${done}장을 입혔습니다${fail ? ` (실패 ${fail}장)` : ''}. 줌 레벨 ${Z}.`;
+};
 
 // ---------- 저장 ----------
 let DL;
