@@ -176,8 +176,8 @@ button:disabled{opacity:.45;cursor:not-allowed}
     <div class="grid2"><button id="anel" disabled>표고 화면</button><button id="ansl" disabled>경사 화면</button></div>
     <label class="chk"><input type="checkbox" id="anmark" checked>최고점·최저점 표시</label>
     <div id="aninfo"></div>
-    <button id="anshp" disabled>표고·경사 SHP 다운로드 (zip)</button>
-    <div class="hint">zip 안에 표고(ELEV)·경사(SLOPE) 면 SHP, 최고·최저점(PEAK) SHP, 면적표(CSV)가 들어 있습니다. 좌표는 수치지형도와 같은 TM 좌표계이고 .prj가 함께 들어 있어 QGIS·ArcGIS에서 바로 겹쳐집니다.</div>
+    <div class="grid2"><button id="anshp" disabled>도엽 전체 SHP</button><button id="anshpz" disabled>구역계별 SHP</button></div>
+    <div class="hint">도엽 전체: 도엽 범위 그대로 받습니다. 구역계별: 넣은 구역계마다 폴더(기정 구역계, 변경 구역계 …)를 나누고, 구역계 선으로 정확히 잘라 면적을 계산합니다. 각각 표고(ELEV)·경사(SLOPE) 면, 최고·최저점(PEAK), 면적표(CSV)가 들어 있습니다. 좌표는 수치지형도와 같은 TM 좌표계이고 .prj가 함께 들어 있어 QGIS·ArcGIS에서 바로 겹쳐집니다.</div>
     <b style="font-size:13px;margin-top:6px">단면도</b>
     <button id="secbtn" disabled>단면 그리기 (지형에서 두 점 클릭)</button>
     <svg id="secsvg" viewBox="0 0 320 150" hidden></svg>
@@ -234,7 +234,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
       <button id="e-vppng" disabled>조망 화면 PNG</button>
       <button id="e-vpdata" disabled>조망점·가시권 SHP</button>
     </div>
-    <button id="e-anshp" disabled>표고·경사 SHP (zip)</button>
+    <div class="grid2"><button id="e-anshp" disabled>표고·경사 SHP (도엽 전체)</button><button id="e-anshpz" disabled>표고·경사 SHP (구역계별)</button></div>
     <div class="hint" id="e-hint"></div>
     <div class="hint">모델 파일은 zip으로 묶어 저장됩니다. 로컬 좌표의 원점은 zip 안 info.txt에 적힙니다.</div>
     <div class="hint" id="xmsg"></div>

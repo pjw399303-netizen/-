@@ -1254,65 +1254,118 @@ function fillElAuto() {
   const st = +$('#elstep').value || C.niceStep(D.zmax - D.zmin);
   $('#elbrk').value = C.autoBreaks(D.zmin, D.zmax, st).join(',');
 }
+function zoneLabel(z) { return z.role !== '기타' ? z.role + ' 구역계' : z.name; }
 function runAnalysis() {
   const D = S.dem; if (!D) return;
   const { c, nx, ny } = anGrid(), n = nx * ny;
   if (n > 6e6) { busy('분석 격자가 너무 많습니다. 셀 크기를 키워 주세요.', 1); setTimeout(() => busy(), 3000); return; }
   const elB = C.parseBreaks($('#elbrk').value), slB = C.parseBreaks($('#slbrk').value).filter(v => v > 0 && v < 90);
   const x0 = D.x0, y0 = D.y0;
-  const z = new Float32Array(n);
+  const z = new Float32Array(n), sl = new Float32Array(n).fill(NaN);
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) z[j * nx + i] = C.sampleDEM(D, x0 + (i + 0.5) * c, y0 + (j + 0.5) * c);
-  // 범위 마스크
-  const ai = $('#anarea').value, zone = ai === 'all' ? null : S.zones[+ai];
-  let mask = null;
-  if (zone) {
-    const cv2 = document.createElement('canvas'); cv2.width = nx; cv2.height = ny; const g = cv2.getContext('2d');
-    g.setTransform(1 / c, 0, 0, -1 / c, -x0 / c, (y0 + ny * c) / c);
-    g.beginPath(); for (const r of zone.rings) { r.forEach((p, q) => q ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath(); }
-    g.fillStyle = '#000'; g.fill('evenodd');
-    const px = g.getImageData(0, 0, nx, ny).data; mask = new Uint8Array(n);
-    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) mask[j * nx + i] = px[((ny - 1 - j) * nx + i) * 4 + 3] > 127 ? 1 : 0;
-  }
   const ec = new Int16Array(n).fill(-1), sc = new Int16Array(n).fill(-1);
-  const nE = elB.length + 1, nS = slB.length + 1, cntE = new Float64Array(nE), cntS = new Float64Array(nS);
-  let tot = 0, sumZ = 0, sumS = 0;
   const g = (i, j) => z[Math.min(ny - 1, Math.max(0, j)) * nx + Math.min(nx - 1, Math.max(0, i))];
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const k = j * nx + i, v = z[k]; if (v !== v) continue;
     let zl = g(i - 1, j), zr = g(i + 1, j), zd = g(i, j - 1), zu = g(i, j + 1);
     if (zl !== zl) zl = v; if (zr !== zr) zr = v; if (zd !== zd) zd = v; if (zu !== zu) zu = v;
     const sd = Math.atan(Math.hypot((zr - zl) / (2 * c), (zu - zd) / (2 * c))) * 180 / Math.PI;
-    ec[k] = C.classOf(v, elB); sc[k] = C.classOf(sd, slB);
-    if (!mask || mask[k]) { tot++; sumZ += v; sumS += sd; cntE[ec[k]]++; cntS[sc[k]]++; }
+    sl[k] = sd; ec[k] = C.classOf(v, elB); sc[k] = C.classOf(sd, slB);
   }
-  // 최고·최저점: 원래 지형 격자 기준 (범위 안)
-  let hi = null, lo = null;
-  for (let j = 0; j < D.ny; j++) for (let i = 0; i < D.nx; i++) {
-    const v = D.z[j * D.nx + i]; if (v !== v) continue;
-    const x = D.x0 + i * D.cell, y = D.y0 + j * D.cell;
-    if (mask) { const ii = Math.floor((x - x0) / c), jj = Math.floor((y - y0) / c); if (ii < 0 || jj < 0 || ii >= nx || jj >= ny || !mask[jj * nx + ii]) continue; }
-    if (!hi || v > hi.z) hi = { x, y, z: v }; if (!lo || v < lo.z) lo = { x, y, z: v };
-  }
-  const elC = elB.map((_, q) => q).concat(elB.length).map(k => palAt(EL_PAL, nE > 1 ? k / (nE - 1) : 0.5));
+  const nE = elB.length + 1, nS = slB.length + 1;
+  const elC = [...Array(nE).keys()].map(k => palAt(EL_PAL, nE > 1 ? k / (nE - 1) : 0.5));
   const slC = [...Array(nS).keys()].map(k => palAt(SL_PAL, nS > 1 ? k / (nS - 1) : 0));
-  // 화면용 분류 이미지 (전체 범위, 범위 밖은 흐리게)
+  S.an = { c, nx, ny, x0, y0, z, sl, ec, sc, elB, slB, elC, slC, elL: C.classLabels(elB, 'm'), slL: C.classLabels(slB, '°') };
+  const ai = $('#anarea').value, zone = ai === 'all' ? null : S.zones[+ai];
+  const R = scopeStats(zone);
+  const mask = R.mask;
   const mk = (cls, cols) => { const cv3 = document.createElement('canvas'); cv3.width = nx; cv3.height = ny; const gg = cv3.getContext('2d'), im = gg.createImageData(nx, ny);
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const k = j * nx + i, q = cls[k]; if (q < 0) continue; const p = ((ny - 1 - j) * nx + i) * 4, col = cols[q], dim = mask && !mask[k];
       im.data[p] = dim ? (col[0] + 2 * 238) / 3 : col[0]; im.data[p + 1] = dim ? (col[1] + 2 * 236) / 3 : col[1]; im.data[p + 2] = dim ? (col[2] + 2 * 230) / 3 : col[2]; im.data[p + 3] = 255; }
     gg.putImageData(im, 0, 0); return cv3; };
-  S.an = { c, nx, ny, x0, y0, ec, sc, mask, elB, slB, elC, slC, cntE, cntS, tot, hi, lo, meanZ: sumZ / tot, meanS: sumS / tot,
-    elL: C.classLabels(elB, 'm'), slL: C.classLabels(slB, '°'), area: zone ? (zone.role !== '기타' ? zone.role + ' 구역계' : zone.name) : '도엽 전체', elCv: mk(ec, elC), slCv: mk(sc, slC) };
+  Object.assign(S.an, { R, elCv: mk(ec, elC), slCv: mk(sc, slC) });
   renderAnInfo(); drawAnMarker(); drawTexture();
   for (const id of ['#anshp', '#anel', '#ansl']) $(id).disabled = false;
+  $('#anshpz').disabled = !S.zones.some(q => q.rings?.length);
+}
+function zoneMask(zone, dil) {
+  const A = S.an, { nx, ny, c, x0, y0 } = A;
+  const cv2 = document.createElement('canvas'); cv2.width = nx; cv2.height = ny; const g = cv2.getContext('2d');
+  g.setTransform(1 / c, 0, 0, -1 / c, -x0 / c, (y0 + ny * c) / c);
+  g.beginPath(); for (const r of zone.rings) { r.forEach((p, q) => q ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath(); }
+  g.fillStyle = '#000'; g.fill('evenodd');
+  if (dil) { g.lineWidth = 3 * c; g.strokeStyle = '#000'; g.stroke(); }
+  const px = g.getImageData(0, 0, nx, ny).data, m = new Uint8Array(nx * ny);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) m[j * nx + i] = px[((ny - 1 - j) * nx + i) * 4 + 3] > (dil ? 0 : 127) ? 1 : 0;
+  return m;
+}
+const shoe = r => { let s = 0; for (let i = 0; i < r.length - 1; i++) s += r[i][0] * r[i + 1][1] - r[i + 1][0] * r[i][1]; return s / 2; };
+const mpArea = mp => mp.reduce((s, poly) => s + Math.abs(shoe(poly[0])) - poly.slice(1).reduce((t, h) => t + Math.abs(shoe(h)), 0), 0);
+// 범위별 집계. zone이 있으면 구역계 선으로 정확히 잘라 면적을 계산
+function scopeStats(zone, wantGeom) {
+  const A = S.an, D = S.dem, { nx, ny, c, x0, y0 } = A, ca = c * c, nE = A.elL.length, nS = A.slL.length;
+  const mask = zone ? zoneMask(zone, false) : null;
+  let tot = 0, sumZ = 0, sumS = 0; const cntE = new Float64Array(nE), cntS = new Float64Array(nS);
+  for (let k = 0; k < nx * ny; k++) { if (A.ec[k] < 0 || (mask && !mask[k])) continue; tot++; sumZ += A.z[k]; sumS += A.sl[k]; cntE[A.ec[k]]++; cntS[A.sc[k]]++; }
+  let hi = null, lo = null, zb = null;
+  if (zone) { zb = [Infinity, Infinity, -Infinity, -Infinity]; for (const r of zone.rings) for (const p of r) { zb[0] = Math.min(zb[0], p[0]); zb[1] = Math.min(zb[1], p[1]); zb[2] = Math.max(zb[2], p[0]); zb[3] = Math.max(zb[3], p[1]); } }
+  for (let j = 0; j < D.ny; j++) for (let i = 0; i < D.nx; i++) {
+    const v = D.z[j * D.nx + i]; if (v !== v) continue;
+    const x = D.x0 + i * D.cell, y = D.y0 + j * D.cell;
+    if (zone && (x < zb[0] || x > zb[2] || y < zb[1] || y > zb[3] || !zone.rings.some(r => C.pointInPoly(x, y, r)))) continue;
+    if (!hi || v > hi.z) hi = { x, y, z: v }; if (!lo || v < lo.z) lo = { x, y, z: v };
+  }
+  const R = { zone, label: zone ? zoneLabel(zone) : '도엽 전체', mask, tot, hi, lo, meanZ: tot ? sumZ / tot : NaN, meanS: tot ? sumS / tot : NaN,
+    areaE: [...cntE].map(v => v * ca), areaS: [...cntS].map(v => v * ca), totA: tot * ca, exact: false };
+  if (!zone && !wantGeom) return R;
+  if (!zone) {
+    R.geomE = [], R.geomS = [];
+    for (const [cls, n, G] of [[A.ec, nE, R.geomE], [A.sc, nS, R.geomS]]) for (let k = 0; k < n; k++) G.push(cls.some(v => v === k) ? C.polygonize(cls, nx, ny, x0, y0, c, k) : []);
+    return R;
+  }
+  // 구역계: 구역 둘레 셀까지 넣어 면을 만들고 구역계 선으로 잘라냄
+  let zoneMP;
+  const zp = zone.rings.map(r => [[...r, r[0]]]);
+  try { zoneMP = polygonClipping.union(...zp); } catch (e) { zoneMP = zp; }
+  let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+  for (const r of zone.rings) for (const p of r) { bx0 = Math.min(bx0, p[0]); by0 = Math.min(by0, p[1]); bx1 = Math.max(bx1, p[0]); by1 = Math.max(by1, p[1]); }
+  const i0 = Math.max(0, Math.floor((bx0 - x0) / c) - 2), i1 = Math.min(nx - 1, Math.ceil((bx1 - x0) / c) + 2);
+  const j0 = Math.max(0, Math.floor((by0 - y0) / c) - 2), j1 = Math.min(ny - 1, Math.ceil((by1 - y0) / c) + 2);
+  const snx = i1 - i0 + 1, sny = j1 - j0 + 1, dm = zoneMask(zone, true);
+  const crop = cls => { const o = new Int16Array(snx * sny).fill(-1); for (let j = 0; j < sny; j++) for (let i = 0; i < snx; i++) { const k = (j + j0) * nx + i + i0; if (dm[k]) o[j * snx + i] = cls[k]; } return o; };
+  const sx0 = x0 + i0 * c, sy0 = y0 + j0 * c;
+  const clipSet = (cls, n) => {
+    const sub = crop(cls), geoms = [], areas = [];
+    for (let k = 0; k < n; k++) {
+      const rings = sub.some(v => v === k) ? C.polygonize(sub, snx, sny, sx0, sy0, c, k) : [];
+      if (!rings.length) { geoms.push([]); areas.push(0); continue; }
+      const outers = rings.filter(r => shoe(r) < 0).map(r => [r.slice().reverse()]), holes = rings.filter(r => shoe(r) > 0).map(r => [r]);
+      let mp = holes.length ? polygonClipping.difference(outers, holes) : outers;
+      mp = polygonClipping.intersection(mp, zoneMP);
+      areas.push(mpArea(mp));
+      // SHP: 바깥 링 시계방향, 구멍 반시계방향
+      geoms.push(mp.flatMap(poly => poly.map((r, q) => (shoe(r) > 0) === (q === 0) ? r.slice().reverse() : r)));
+    }
+    return { geoms, areas };
+  };
+  try {
+    const E = clipSet(A.ec, nE), Sl = clipSet(A.sc, nS);
+    Object.assign(R, { geomE: E.geoms, geomS: Sl.geoms, areaE: E.areas, areaS: Sl.areas, totA: E.areas.reduce((s, v) => s + v, 0), zoneA: mpArea(zoneMP), exact: true });
+  } catch (e) {
+    console.error(e);
+    const m = A.ec.map((v, k) => mask[k] ? v : -1), ms = A.sc.map((v, k) => mask[k] ? v : -1);
+    R.geomE = [...Array(nE).keys()].map(k => C.polygonize(m, nx, ny, x0, y0, c, k)); R.geomS = [...Array(nS).keys()].map(k => C.polygonize(ms, nx, ny, x0, y0, c, k));
+  }
+  return R;
 }
 function renderAnInfo() {
   const A = S.an; if (!A) { $('#aninfo').innerHTML = ''; return; }
-  const ca = A.c * A.c, tab = (title, L, cols, cnt) => `<table class="antab"><tr><th>${title}</th><th>면적(㎡)</th><th>비율</th></tr>` +
-    L.map((l, k) => `<tr><td><i style="background:${rgbHex(cols[k])}"></i>${esc(l)}</td><td>${fmt(cnt[k] * ca)}</td><td>${A.tot ? (cnt[k] / A.tot * 100).toFixed(1) : 0}%</td></tr>`).join('') +
-    `<tr><td><b>합계</b></td><td><b>${fmt(A.tot * ca)}</b></td><td>100%</td></tr></table>`;
+  const R = A.R, tab = (title, L, cols, ar) => `<table class="antab"><tr><th>${title}</th><th>면적(㎡)</th><th>비율</th></tr>` +
+    L.map((l, k) => `<tr><td><i style="background:${rgbHex(cols[k])}"></i>${esc(l)}</td><td>${fmt(ar[k])}</td><td>${R.totA ? (ar[k] / R.totA * 100).toFixed(1) : 0}%</td></tr>`).join('') +
+    `<tr><td><b>합계</b></td><td><b>${fmt(R.totA)}</b></td><td>100%</td></tr></table>`;
   const pt = p => p ? `<b>${p.z.toFixed(1)} m</b> <span class="code">(X ${p.x.toFixed(1)}, Y ${p.y.toFixed(1)})</span>` : '-';
-  $('#aninfo').innerHTML = `<div class="peak">범위: ${esc(A.area)} · 셀 ${A.c} m<br>▲ 최고점 ${pt(A.hi)}<br>▼ 최저점 ${pt(A.lo)}<br>표고차 ${A.hi && A.lo ? (A.hi.z - A.lo.z).toFixed(1) : '-'} m · 평균 표고 ${A.meanZ.toFixed(1)} m · 평균 경사 ${A.meanS.toFixed(1)}°</div>` +
-    tab('표고', A.elL, A.elC, A.cntE) + tab('경사', A.slL, A.slC, A.cntS);
+  $('#aninfo').innerHTML = `<div class="peak">범위: ${esc(R.label)} · 셀 ${A.c} m${R.exact ? ' · 구역계 선으로 잘라 계산' : ''}<br>▲ 최고점 ${pt(R.hi)}<br>▼ 최저점 ${pt(R.lo)}<br>표고차 ${R.hi && R.lo ? (R.hi.z - R.lo.z).toFixed(1) : '-'} m · 평균 표고 ${R.meanZ.toFixed(1)} m · 평균 경사 ${R.meanS.toFixed(1)}°${R.zoneA ? `<br>구역계 면적 ${fmt(R.zoneA)} ㎡ 중 지형자료 안 ${fmt(R.totA)} ㎡ (${(R.totA / R.zoneA * 100).toFixed(1)}%)` + (R.totA < R.zoneA * 0.98 ? `<br><span style="color:#ffb74d">구역계 일부가 불러온 도엽 밖에 있습니다. 옆 도엽 DXF도 함께 넣으면 전체가 계산됩니다.</span>` : '') : ''}</div>` +
+    tab('표고', A.elL, A.elC, R.areaE) + tab('경사', A.slL, A.slC, R.areaS);
 }
 function labelSprite(text, color) {
   const cv3 = document.createElement('canvas'), g = cv3.getContext('2d'), f = 'bold 44px "Noto Sans KR",sans-serif';
@@ -1325,7 +1378,7 @@ function labelSprite(text, color) {
 }
 function drawAnMarker() {
   while (anMarker.children.length) { const o = anMarker.children.pop(); o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); }
-  const A = S.an; if (!A || !$('#anmark').checked) return;
+  const A0 = S.an; if (!A0 || !$('#anmark').checked) return; const A = A0.R;
   const ex = +$('#exag').value, s = (S.diag || 4000) / 300;
   for (const [p, txt, col] of [[A.hi, `▲ 최고 ${A.hi?.z.toFixed(1)}m`, '#ffd54f'], [A.lo, `▼ 최저 ${A.lo?.z.toFixed(1)}m`, '#80deea']]) {
     if (!p) continue;
@@ -1335,37 +1388,36 @@ function drawAnMarker() {
     const sp = labelSprite(txt, col); sp.position.set(x, y, z0 + s * 4.2); anMarker.add(sp);
   }
 }
-function buildAnZip() {
-  const A = S.an, ca = A.c * A.c, sheet = S.topo.map(t => t.sheet?.id).filter(Boolean).join('-') || 'model';
-  const prj = C.prjWKT(S.epsg), files = {};
-  const polyLayer = (pre, cls, L, B, cnt, unit) => {
+function anFiles(R, dir, sheet, files) {
+  const A = S.an, prj = C.prjWKT(S.epsg), P = dir ? dir + '/' : '';
+  const layer = (pre, G, L, B, ar, unit) => {
     const geoms = [], rows = [];
-    const m = A.mask ? cls.map((v, k) => A.mask[k] ? v : -1) : cls;
-    for (let k = 0; k < L.length; k++) {
-      if (!cnt[k]) continue;
-      geoms.push(C.polygonize(m, A.nx, A.ny, A.x0, A.y0, A.c, k));
-      rows.push({ GRADE: k + 1, LABEL: L[k], LOW: k ? B[k - 1] : null, HIGH: k < B.length ? B[k] : null, UNIT: unit, AREA_M2: cnt[k] * ca, RATIO: cnt[k] / A.tot * 100, CELL_M: A.c });
-    }
-    const { shp, shx } = C.writeShp(5, geoms);
-    const dbf = C.writeDbf([{ name: 'GRADE', type: 'N', len: 4 }, { name: 'LABEL', type: 'C', len: 40 }, { name: 'LOW', type: 'N', len: 10, dec: 2 }, { name: 'HIGH', type: 'N', len: 10, dec: 2 }, { name: 'UNIT', type: 'C', len: 6 }, { name: 'AREA_M2', type: 'N', len: 16, dec: 2 }, { name: 'RATIO', type: 'N', len: 8, dec: 2 }, { name: 'CELL_M', type: 'N', len: 8, dec: 2 }], rows);
-    Object.assign(files, { [`${pre}.shp`]: shp, [`${pre}.shx`]: shx, [`${pre}.dbf`]: dbf, [`${pre}.prj`]: strToU8(prj), [`${pre}.cpg`]: strToU8('UTF-8') });
+    L.forEach((l, k) => { if (!ar[k] || !G[k]?.length) return; geoms.push(G[k]); rows.push({ GRADE: k + 1, LABEL: l, LOW: k ? B[k - 1] : null, HIGH: k < B.length ? B[k] : null, UNIT: unit, AREA_M2: ar[k], RATIO: ar[k] / R.totA * 100, CELL_M: A.c, SCOPE: R.label }); });
+    Object.assign(files, Object.fromEntries(Object.entries(shpFiles(pre, 5, geoms, [{ name: 'GRADE', type: 'N', len: 4 }, { name: 'LABEL', type: 'C', len: 40 }, { name: 'LOW', type: 'N', len: 10, dec: 2 }, { name: 'HIGH', type: 'N', len: 10, dec: 2 }, { name: 'UNIT', type: 'C', len: 6 }, { name: 'AREA_M2', type: 'N', len: 16, dec: 2 }, { name: 'RATIO', type: 'N', len: 8, dec: 2 }, { name: 'CELL_M', type: 'N', len: 8, dec: 2 }, { name: 'SCOPE', type: 'C', len: 60 }], rows)).map(([k, v]) => [P + k, v])));
   };
-  polyLayer(`ELEV_${sheet}`, A.ec, A.elL, A.elB, A.cntE, 'm');
-  polyLayer(`SLOPE_${sheet}`, A.sc, A.slL, A.slB, A.cntS, 'deg');
-  const pts = [[A.hi, '최고점'], [A.lo, '최저점']].filter(q => q[0]);
-  const P = C.writeShp(1, pts.map(q => [q[0].x, q[0].y]));
-  Object.assign(files, { [`PEAK_${sheet}.shp`]: P.shp, [`PEAK_${sheet}.shx`]: P.shx, [`PEAK_${sheet}.prj`]: strToU8(prj), [`PEAK_${sheet}.cpg`]: strToU8('UTF-8'),
-    [`PEAK_${sheet}.dbf`]: C.writeDbf([{ name: 'TYPE', type: 'C', len: 20 }, { name: 'ELEV', type: 'N', len: 10, dec: 2 }, { name: 'X', type: 'N', len: 14, dec: 3 }, { name: 'Y', type: 'N', len: 14, dec: 3 }], pts.map(([p, t]) => ({ TYPE: t, ELEV: p.z, X: p.x, Y: p.y }))) });
-  const rowsCsv = [['구분', '등급', '구간', '면적(㎡)', '비율(%)'], ...A.elL.map((l, k) => ['표고', k + 1, l, (A.cntE[k] * ca).toFixed(2), (A.cntE[k] / A.tot * 100).toFixed(2)]), ...A.slL.map((l, k) => ['경사', k + 1, l, (A.cntS[k] * ca).toFixed(2), (A.cntS[k] / A.tot * 100).toFixed(2)]),
-    [], ['항목', '값', 'X', 'Y'], ...pts.map(([p, t]) => [t + '(m)', p.z.toFixed(2), p.x.toFixed(3), p.y.toFixed(3)]), ['평균 표고(m)', A.meanZ.toFixed(2)], ['평균 경사(°)', A.meanS.toFixed(2)], ['집계 범위', A.area], ['분석 셀(m)', A.c], ['좌표계', 'EPSG:' + S.epsg + ' ' + (C.PROJ_NAME[S.epsg] || '')]];
-  files[`TABLE_${sheet}.csv`] = strToU8('﻿' + rowsCsv.map(r => r.map(v => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v).join(',')).join('\r\n'));
+  layer(`ELEV_${sheet}`, R.geomE, A.elL, A.elB, R.areaE, 'm');
+  layer(`SLOPE_${sheet}`, R.geomS, A.slL, A.slB, R.areaS, 'deg');
+  const pts = [[R.hi, '최고점'], [R.lo, '최저점']].filter(q => q[0]);
+  Object.assign(files, Object.fromEntries(Object.entries(shpFiles(`PEAK_${sheet}`, 1, pts.map(q => [q[0].x, q[0].y]), [{ name: 'TYPE', type: 'C', len: 20 }, { name: 'ELEV', type: 'N', len: 10, dec: 2 }, { name: 'X', type: 'N', len: 14, dec: 3 }, { name: 'Y', type: 'N', len: 14, dec: 3 }, { name: 'SCOPE', type: 'C', len: 60 }],
+    pts.map(([p, t]) => ({ TYPE: t, ELEV: p.z, X: p.x, Y: p.y, SCOPE: R.label })))).map(([k, v]) => [P + k, v])));
+  const rows = [['범위', R.label], ['분석 셀(m)', A.c], ['면적 계산', R.exact ? '구역계 선으로 잘라 계산' : '격자 칸 합계'], R.zoneA ? ['구역계 면적(㎡)', R.zoneA.toFixed(2)] : null, R.zoneA ? ['지형자료 안 면적(㎡)', R.totA.toFixed(2), `구역계의 ${(R.totA / R.zoneA * 100).toFixed(1)}%`] : null, [],
+    ['구분', '등급', '구간', '면적(㎡)', '비율(%)'], ...A.elL.map((l, k) => ['표고', k + 1, l, R.areaE[k].toFixed(2), (R.areaE[k] / R.totA * 100).toFixed(2)]), ['표고', '', '합계', R.totA.toFixed(2), '100.00'],
+    ...A.slL.map((l, k) => ['경사', k + 1, l, R.areaS[k].toFixed(2), (R.areaS[k] / R.totA * 100).toFixed(2)]), ['경사', '', '합계', R.totA.toFixed(2), '100.00'],
+    [], ['항목', '값', 'X', 'Y'], ...pts.map(([p, t]) => [t + '(m)', p.z.toFixed(2), p.x.toFixed(3), p.y.toFixed(3)]), ['표고차(m)', R.hi && R.lo ? (R.hi.z - R.lo.z).toFixed(2) : ''], ['평균 표고(m)', R.meanZ.toFixed(2)], ['평균 경사(°)', R.meanS.toFixed(2)],
+    ['좌표계', 'EPSG:' + S.epsg + ' ' + (C.PROJ_NAME[S.epsg] || '')]].filter(Boolean);
+  files[`${P}TABLE_${sheet}.csv`] = csvU8(rows);
+}
+function buildAnZip(scope) {
+  const sheet = sheetId(), files = {};
+  if (scope === 'all') anFiles(scopeStats(null, true), '', sheet, files);
+  else {
+    const used = {};
+    S.zones.forEach((z, i) => { if (!z.rings?.length) return; let d = zoneLabel(z).replace(/[\\/:*?"<>|]/g, '_'); if (used[d]) d += '_' + (i + 1); used[d] = 1; anFiles(scopeStats(z, true), d, sheet, files); });
+  }
   return zipSync(files, { level: 6 });
 }
-$('#anshp').onclick = () => {
-  if (!S.an) return;
-  try { saveFile(`${baseName()}_표고경사분석_${stamp()}.zip`, new Blob([buildAnZip()], { type: 'application/zip' })); }
-  catch (e) { console.error(e); msg('SHP를 만들지 못했습니다: ' + e.message); }
-};
+$('#anshp').onclick = () => { if (S.an) zipSave(`${baseName()}_표고경사_도엽전체_${stamp()}.zip`, () => buildAnZip('all')); };
+$('#anshpz').onclick = () => { if (S.an) zipSave(`${baseName()}_표고경사_구역계별_${stamp()}.zip`, () => buildAnZip('zones')); };
 $('#anrun').onclick = () => { busy('표고·경사 분석 중…'); setTimeout(() => { try { runAnalysis(); busy(); } catch (e) { console.error(e); busy('분석하지 못했습니다: ' + e.message, 1); } }, 30); };
 $('#elauto').onclick = () => { fillElAuto(); S.elAuto = true; };
 $('#elbrk').addEventListener('input', () => { S.elAuto = false; });
@@ -1442,10 +1494,11 @@ $('#e-secdata').onclick = () => $('#secdata').onclick();
 $('#e-vppng').onclick = () => $('#vpshot').onclick();
 $('#e-vpdata').onclick = () => $('#vpdata').onclick();
 $('#e-anshp').onclick = () => $('#anshp').onclick();
+$('#e-anshpz').onclick = () => $('#anshpz').onclick();
 setInterval(() => {
   const sec = !!S.secData, vp = !!S.vp, an = !!S.an;
   $('#secdata').disabled = !sec; $('#e-secpng').disabled = !sec; $('#e-secdata').disabled = !sec;
-  $('#vpdata').disabled = !vp; $('#e-vppng').disabled = !vp; $('#e-vpdata').disabled = !vp; $('#e-anshp').disabled = !an;
+  $('#vpdata').disabled = !vp; $('#e-vppng').disabled = !vp; $('#e-vpdata').disabled = !vp; $('#e-anshp').disabled = !an; $('#e-anshpz').disabled = !an || !S.zones.some(q => q.rings?.length); $('#anshpz').disabled = $('#e-anshpz').disabled;
   $('#e-hint').textContent = [!sec && '단면: 5. 분석에서 단면을 그리면 켜집니다', !vp && '조망점: 조망점을 찍으면 켜집니다'].filter(Boolean).join(' · ');
 }, 500);
 
