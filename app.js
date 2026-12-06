@@ -524,6 +524,7 @@ function setIndex(features, src, label) {
 function detectUse(polys, keys) {
   let best = '', bs = 0;
   for (const k of keys) {
+    if (/mgt_sn|_no$|^id$|pnu|sn$/i.test(k)) continue;
     let n = 0, hit = 0;
     for (const p of polys) { const v = p.p[k]; if (v === undefined || v === null || String(v).trim() === '') continue; n++; const s = String(v).trim(); if (/^(0[1-9]|1\d|2[0-8])\d{3}$/.test(s) || /주택|근린|시설|공장|창고|아파트|교회|학교|축사/.test(s)) hit++; if (n > 400) break; }
     const sc = n ? hit / n : 0; if (sc > 0.6 && sc > bs) { bs = sc; best = k; }
@@ -560,37 +561,44 @@ $('#vwbtn').onclick = async () => {
   if (!key) { $('#vwinfo').textContent = '인증키를 넣어 주세요.'; return; }
   try { localStorage.setItem('vwkey', key); localStorage.setItem('vwdom', dom); } catch (e) { }
   const [x0, y0, x1, y1] = S.dem.bbox, T = proj4(C.PROJ[S.epsg], C.PROJ[4326]), step = 800;
-  const nxT = Math.ceil((x1 - x0) / step), nyT = Math.ceil((y1 - y0) / step), feats = [], seen = new Set();
+  const nxT = Math.ceil((x1 - x0) / step), nyT = Math.ceil((y1 - y0) / step);
+  let feats = [], used = '', notes = [];
   try {
-    let n = 0;
-    for (let i = 0; i < nxT; i++) for (let j = 0; j < nyT; j++) {
-      busy(`브이월드에서 건물 정보 받는 중… ${++n}/${nxT * nyT}`);
-      const xa = x0 + i * step, ya = y0 + j * step, xb = Math.min(x1, xa + step), yb = Math.min(y1, ya + step);
-      const cs = [[xa, ya], [xb, ya], [xa, yb], [xb, yb]].map(p => T.forward(p));
-      const lo0 = Math.min(...cs.map(p => p[0])), la0 = Math.min(...cs.map(p => p[1])), lo1 = Math.max(...cs.map(p => p[0])), la1 = Math.max(...cs.map(p => p[1]));
-      let page = 1, pages = 1;
-      do {
-        const url = `https://api.vworld.kr/req/data?service=data&request=GetFeature&data=LT_C_SPBD&key=${encodeURIComponent(key)}&domain=${encodeURIComponent(dom)}&format=json&errorFormat=json&size=1000&page=${page}&geometry=true&attribute=true&crs=EPSG:4326&geomFilter=BOX(${lo0},${la0},${lo1},${la1})`;
-        const r = (await vwGet(url)).response;
-        if (r.status === 'NOT_FOUND') break;
-        if (r.status !== 'OK') throw new Error(`브이월드 응답 오류 [${r.error?.code || r.status}] ${r.error?.text || ''} (인증키·서비스 URL을 확인하세요)`);
-        for (const f of r.result.featureCollection.features) { const id = f.properties?.bd_mgt_sn || f.id || JSON.stringify(f.geometry.coordinates[0]?.[0]); if (seen.has(id)) continue; seen.add(id); feats.push(f); }
-        pages = +(r.page?.total || 1); page++;
-      } while (page <= pages && page <= 30);
+    for (const ds of ['LT_C_BLDGINFO', 'LT_C_SPBD']) {
+      const got = [], seen = new Set(); let n = 0;
+      try {
+        for (let i = 0; i < nxT; i++) for (let j = 0; j < nyT; j++) {
+          busy(`브이월드 ${ds === 'LT_C_BLDGINFO' ? '건물통합정보' : '도로명주소 건물'} 받는 중… ${++n}/${nxT * nyT}`);
+          const xa = x0 + i * step, ya = y0 + j * step, xb = Math.min(x1, xa + step), yb = Math.min(y1, ya + step);
+          const cs = [[xa, ya], [xb, ya], [xa, yb], [xb, yb]].map(p => T.forward(p));
+          const lo0 = Math.min(...cs.map(p => p[0])), la0 = Math.min(...cs.map(p => p[1])), lo1 = Math.max(...cs.map(p => p[0])), la1 = Math.max(...cs.map(p => p[1]));
+          let page = 1, pages = 1;
+          do {
+            const url = `https://api.vworld.kr/req/data?service=data&request=GetFeature&data=${ds}&key=${encodeURIComponent(key)}&domain=${encodeURIComponent(dom)}&format=json&errorFormat=json&size=1000&page=${page}&geometry=true&attribute=true&crs=EPSG:4326&geomFilter=BOX(${lo0},${la0},${lo1},${la1})`;
+            const r = (await vwGet(url)).response;
+            if (r.status === 'NOT_FOUND') break;
+            if (r.status !== 'OK') throw new Error(`[${r.error?.code || r.status}] ${r.error?.text || ''}`);
+            for (const f of r.result.featureCollection.features) { const id = f.id || JSON.stringify(f.geometry.coordinates[0]?.[0]); if (seen.has(id)) continue; seen.add(id); got.push(f); }
+            pages = +(r.page?.total || 1); page++;
+          } while (page <= pages && page <= 30);
+        }
+      } catch (e) { notes.push(`${ds}: ${e.message}`); }
+      if (got.length) { feats = got; used = ds; break; }
     }
-    if (!feats.length) throw new Error('브이월드에서 받은 건물이 0개입니다. 인증키의 서비스 URL과 사용 API(데이터 API) 설정을 확인하세요.');
+    if (!feats.length) throw new Error('브이월드에서 받은 건물이 0개입니다. ' + (notes.join(' / ') || '인증키의 서비스 URL과 사용 API(데이터 API) 설정을 확인하세요.'));
     const ks = new Set(); for (const f of feats.slice(0, 800)) for (const x of Object.keys(f.properties || {})) ks.add(x);
     const k = [...ks];
-    S.fFloor = k.find(x => /gro_flo_co/i.test(x)) || k.find(x => /flo_?co|flr|층/i.test(x)) || '';
-    S.fUse = k.find(x => /bdtyp_cd/i.test(x)) || k.find(x => /bdtyp|purps|용도|prpos/i.test(x)) || '';
-    S.fHgt = '';
-    setIndex(feats, 4326, '브이월드');
-    $('#f-floor').value = S.fFloor; $('#f-use').value = S.fUse; $('#bcolor').value = 'use';
+    S.fFloor = k.find(x => /gro_flo_co|grnd_?flr/i.test(x)) || k.find(x => /flo_?co|flr|층|a26$/i.test(x)) || '';
+    S.fUse = k.find(x => /bdtyp_cd|purps_?nm|prpos_?nm|purps|prpos|용도|^a10$|^a9$/i.test(x)) || '';
+    S.fHgt = k.find(x => /^height$|hgt|높이|^a16$/i.test(x)) || '';
+    setIndex(feats, 4326, used === 'LT_C_BLDGINFO' ? '브이월드 건물통합정보' : '브이월드 도로명주소 건물');
+    if (!S.fUse) { S.fUse = detectUse(S.shpIdx.polys, k); $('#f-use').value = S.fUse; }
+    $('#f-floor').value = S.fFloor; $('#f-use').value = S.fUse; $('#f-hgt').value = S.fHgt; $('#bcolor').value = 'use';
     buildBuildings(); busy();
     let hit = 0, tot = 0;
     for (const e of S.ents) if (S.cats[e.layer] === 'building' && e.type === 'POLY' && e.pts.length > 2) { tot++; if (matchShp(C.centroid(C.cleanRing(e.pts)))) hit++; }
     const ex = (feats.find(f => f.properties && f.properties[S.fUse]) || feats[0]).properties || {};
-    $('#vwinfo').textContent = `받은 건물 ${fmt(feats.length)}개 · 도면 건물 ${fmt(tot)}동 중 ${fmt(hit)}동 연결 · 층수 필드: ${S.fFloor || '없음'} · 용도 필드: ${S.fUse || '없음'} · 예시: ${Object.entries(ex).slice(0, 8).map(([p, q]) => p + '=' + String(q).slice(0, 10)).join(', ')}`;
+    $('#vwinfo').textContent = `${used} · 받은 건물 ${fmt(feats.length)}개 · 도면 건물 ${fmt(tot)}동 중 ${fmt(hit)}동 연결 · 층수 필드: ${S.fFloor || '없음'} · 용도 필드: ${S.fUse || '없음(이 자료에 용도 항목 없음)'} · 높이 필드: ${S.fHgt || '없음'}${notes.length ? ' · 참고: ' + notes.join(' / ') : ''} · 예시: ${Object.entries(ex).slice(0, 8).map(([p, q]) => p + '=' + String(q).slice(0, 10)).join(', ')}`;
   } catch (e) { console.error(e); busy(); $('#vwinfo').textContent = '실패: ' + e.message; }
 };
 
