@@ -261,7 +261,7 @@ async function build() {
     prepZones(); renderZones();
     if (S.shpZip || S.shpParts.shp) { busy('건물 SHP 읽는 중…'); await tick(); await loadShp(); }
     busy('건물 세우는 중…'); await tick();
-    buildBuildings(); drawTexture(); buildWalls();
+    buildBuildings(); initAnalysis(); drawTexture(); buildWalls();
     frameCamera(); updateSun();
     S.built = true; $('#empty').hidden = true;
     for (const id of ['#satbtn', '#vpbtn', '#vwbtn', '#rebuild', '#secbtn', '#shotbtn', '#x3dm', '#xdae', '#xglb', '#xobj', '#xtex']) $(id).disabled = false;
@@ -656,8 +656,9 @@ function drawTexture() {
   g.fillStyle = '#f3f2ee'; g.fillRect(0, 0, W, H);
   const dw = D.nx * D.cell * ppm, dh = D.ny * D.cell * ppm, ddx = -0.5 * D.cell * ppm, ddy = (D.bbox[3] - (D.y0 + (D.ny - 0.5) * D.cell)) * ppm;
   g.imageSmoothingEnabled = true;
-  if (mode === 'elev') g.drawImage(S.elC, ddx, ddy, dw, dh);
-  else if (mode === 'slope') g.drawImage(S.slC, ddx, ddy, dw, dh);
+  const A = S.an, anDraw = cvs => { g.imageSmoothingEnabled = false; g.drawImage(cvs, (A.x0 - D.bbox[0]) * ppm, (D.bbox[3] - (A.y0 + A.ny * A.c)) * ppm, A.nx * A.c * ppm, A.ny * A.c * ppm); g.imageSmoothingEnabled = true; };
+  if (mode === 'elev') A ? anDraw(A.elCv) : g.drawImage(S.elC, ddx, ddy, dw, dh);
+  else if (mode === 'slope') A ? anDraw(A.slCv) : g.drawImage(S.slC, ddx, ddy, dw, dh);
   else if (ortho) g.drawImage(S.orC, 0, 0);
   else if (mode === 'natural') {
     if (!S.natC) makeNatural();
@@ -705,8 +706,13 @@ function drawTexture() {
     g.setLineDash([]);
   }
   S.ctex.needsUpdate = true;
-  $('#slopeleg').hidden = mode !== 'slope';
-  if (mode === 'slope') $('#slopeleg').innerHTML = [['#4caf50', '0~5°'], ['#c0ca33', '5~15°'], ['#ffb300', '15~25°'], ['#f4511e', '25~35°'], ['#b71c1c', '35° 이상']].map(([c, t]) => `<span><i style="background:${c}"></i>${t}</span>`).join('');
+  const showLeg = mode === 'slope' || mode === 'elev';
+  $('#slopeleg').hidden = !showLeg;
+  if (showLeg) {
+    const items = A ? (mode === 'slope' ? A.slL.map((l, k) => [rgbHex(A.slC[k]), l]) : A.elL.map((l, k) => [rgbHex(A.elC[k]), l]))
+      : mode === 'slope' ? [['#4caf50', '0~5°'], ['#c0ca33', '5~15°'], ['#ffb300', '15~25°'], ['#f4511e', '25~35°'], ['#b71c1c', '35° 이상']] : [];
+    $('#slopeleg').innerHTML = (A ? `<span style="grid-column:1/-1"><b>${mode === 'slope' ? '경사' : '표고'} 범례</b> · 셀 ${A.c} m</span>` : '') + items.map(([c, t]) => `<span><i style="background:${c}"></i>${esc(t)}</span>`).join('');
+  }
 }
 function hexA(h, a) { const n = parseInt(h.slice(1), 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; }
 function segDist(px, py, ax, ay, bx, by) { const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy; let t = L ? ((px - ax) * dx + (py - ay) * dy) / L : 0; t = Math.max(0, Math.min(1, t)); return Math.hypot(px - ax - t * dx, py - ay - t * dy); }
@@ -1027,11 +1033,10 @@ $('#secclose').onclick = () => { $('#secpanel').hidden = true; };
 $('#secvex').onchange = openSection;
 $('#secclear').onclick = () => { clearSection(); $('#secpanel').hidden = true; $('#secopen').hidden = true; $('#secbtn').textContent = '단면 그리기 (지형에서 두 점 클릭)'; };
 new ResizeObserver(() => { if (!$('#secpanel').hidden) openSection(); }).observe($('#secpanel'));
-$('#secsave').onclick = async () => {
+$('#secsave').onclick = () => {
   const c = document.createElement('canvas'); c.width = 2400; c.height = 800;
   drawSection(c, S.secData, +$('#secvex').value || 0, 2);
-  const blob = await new Promise(r => c.toBlob(r, 'image/png'));
-  saveFile(`${baseName()}_단면도_${stamp()}.png`, blob);
+  saveFile(`${baseName()}_단면도_${stamp()}.png`, canvasBlob(c));
 };
 
 // ---------- 건물 포함 지표면(DSM) ----------
@@ -1063,7 +1068,7 @@ function setVP(p) {
     let az = Math.atan2(tx - p.x, ty - p.y) * 180 / Math.PI; if (az < 0) az += 360;
     if (Math.hypot(tx - p.x, ty - p.y) > 5) $('#vpaz').value = Math.round(az);
   }
-  $('#vpon').disabled = false; $('#vpbtn').textContent = '조망점 다시 찍기'; tip('');
+  $('#vpon').disabled = false; $('#vpshot').disabled = false; $('#vpbtn').textContent = '조망점 다시 찍기'; tip('');
   for (const r of document.querySelectorAll('#d-ana .sl output')) r.textContent = r.previousElementSibling.value;
   drawVPMarker(); scheduleVS(); if (S.vpOn) applyVP();
 }
@@ -1096,7 +1101,7 @@ function applyVP() {
 }
 $('#vpclear').onclick = () => {
   if (S.vpOn) { $('#vpon').checked = false; $('#vpon').onchange(); }
-  S.vp = null; S.vs = null; S.vpPick = false; S.vpAzSet = false;
+  S.vp = null; S.vs = null; S.vsG = null; S.vpPick = false; S.vpAzSet = false; $('#vpshot').disabled = true;
   $('#vpon').disabled = true; $('#vson').checked = false; $('#vsinfo').innerHTML = ''; $('#vpbtn').textContent = '조망점 찍기 (지형 클릭)';
   drawVPMarker(); drawTexture(); tip('');
 };
@@ -1120,7 +1125,7 @@ let vsT = 0;
 function scheduleVS() { clearTimeout(vsT); vsT = setTimeout(() => { computeVS(); drawTexture(); }, 160); }
 $('#vson').onchange = scheduleVS; $('#vsr').addEventListener('change', scheduleVS); $('#vssec').onchange = scheduleVS;
 function computeVS() {
-  S.vs = null;
+  S.vs = null; S.vsG = null;
   if (!S.vp || !$('#vson').checked || !S.dem) { $('#vsinfo').innerHTML = ''; return; }
   const D = S.dem, Z = S.dsm || D.z, R = +$('#vsr').value;
   const k0 = Math.round((S.vp.y - D.y0) / D.cell) * D.nx + Math.round((S.vp.x - D.x0) / D.cell), roof = Z[k0] > S.vp.z + 2 ? Z[k0] : S.vp.z;
@@ -1153,7 +1158,7 @@ function computeVS() {
     const v = out[j * D.nx + i]; if (!v) continue; const p = ((D.ny - 1 - j) * D.nx + i) * 4;
     if (v === 2) id.data.set([255, 214, 0, 95], p); else id.data.set([25, 35, 70, 105], p);
   }
-  g.putImageData(id, 0, 0); S.vs = cvs;
+  g.putImageData(id, 0, 0); S.vs = cvs; S.vsG = { out, vis, all, eye, R, sector, az, fov, h: +$('#vph').value };
   const ca = D.cell * D.cell;
   $('#vsinfo').innerHTML = `<span>보이는 면적</span><b>${fmt(vis * ca / 1e4, 1)} ha (${fmt(all ? vis / all * 100 : 0, 0)}%)</b><span>분석 범위</span><b>반경 ${fmt(R)} m${sector ? ' · 화각 안' : ' · 360°'}</b><span>눈높이</span><b>지면 + ${$('#vph').value} m (건물 포함)</b>`;
 }
@@ -1221,12 +1226,249 @@ $('#satbtn').onclick = async () => {
   $('#satinfo').textContent = `위성영상 타일 ${done}장을 입혔습니다${fail ? ` (실패 ${fail}장)` : ''}. 줌 레벨 ${Z}.`;
 };
 
+
+// ---------- 표고·경사 분석 (SHP) ----------
+S.an = null; S.elAuto = true;
+const anMarker = new THREE.Group(); scene.add(anMarker);
+const SL_PAL = [[76, 175, 80], [192, 202, 51], [255, 179, 0], [244, 81, 30], [183, 28, 28]];
+const EL_PAL = [[86, 128, 76], [151, 182, 104], [226, 214, 156], [181, 145, 104], [245, 243, 238]];
+function palAt(P, t) { const f = Math.max(0, Math.min(1, t)) * (P.length - 1), k = Math.min(P.length - 2, Math.floor(f)), u = f - k; return P[k].map((v, q) => Math.round(v + (P[k + 1][q] - v) * u)); }
+const rgbHex = c => '#' + c.map(v => v.toString(16).padStart(2, '0')).join('');
+function anGrid() {
+  const D = S.dem, c = Math.max(0.5, +$('#ancell').value || 5);
+  const W = (D.nx - 1) * D.cell, H = (D.ny - 1) * D.cell;
+  return { c, nx: Math.max(1, Math.ceil(W / c)), ny: Math.max(1, Math.ceil(H / c)) };
+}
+function anCount() {
+  if (!S.dem) return;
+  const { nx, ny } = anGrid(), n = nx * ny;
+  $('#ancnt').textContent = `격자 ${fmt(nx)} × ${fmt(ny)} = ${fmt(n)}칸` + (n > 6e6 ? ' · 너무 많습니다. 셀을 키워 주세요 (600만 칸 이하)' : '');
+}
+function anAreaOpts() {
+  const v = $('#anarea').value;
+  $('#anarea').innerHTML = '<option value="all">도엽 전체</option>' + S.zones.map((z, i) => z.rings?.length ? `<option value="${i}">${esc(z.role !== '기타' ? z.role + ' 구역계' : z.name)}</option>` : '').join('');
+  if ([...$('#anarea').options].some(o => o.value === v)) $('#anarea').value = v;
+}
+function fillElAuto() {
+  const D = S.dem; if (!D) return;
+  const st = +$('#elstep').value || C.niceStep(D.zmax - D.zmin);
+  $('#elbrk').value = C.autoBreaks(D.zmin, D.zmax, st).join(',');
+}
+function runAnalysis() {
+  const D = S.dem; if (!D) return;
+  const { c, nx, ny } = anGrid(), n = nx * ny;
+  if (n > 6e6) { busy('분석 격자가 너무 많습니다. 셀 크기를 키워 주세요.', 1); setTimeout(() => busy(), 3000); return; }
+  const elB = C.parseBreaks($('#elbrk').value), slB = C.parseBreaks($('#slbrk').value).filter(v => v > 0 && v < 90);
+  const x0 = D.x0, y0 = D.y0;
+  const z = new Float32Array(n);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) z[j * nx + i] = C.sampleDEM(D, x0 + (i + 0.5) * c, y0 + (j + 0.5) * c);
+  // 범위 마스크
+  const ai = $('#anarea').value, zone = ai === 'all' ? null : S.zones[+ai];
+  let mask = null;
+  if (zone) {
+    const cv2 = document.createElement('canvas'); cv2.width = nx; cv2.height = ny; const g = cv2.getContext('2d');
+    g.setTransform(1 / c, 0, 0, -1 / c, -x0 / c, (y0 + ny * c) / c);
+    g.beginPath(); for (const r of zone.rings) { r.forEach((p, q) => q ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath(); }
+    g.fillStyle = '#000'; g.fill('evenodd');
+    const px = g.getImageData(0, 0, nx, ny).data; mask = new Uint8Array(n);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) mask[j * nx + i] = px[((ny - 1 - j) * nx + i) * 4 + 3] > 127 ? 1 : 0;
+  }
+  const ec = new Int16Array(n).fill(-1), sc = new Int16Array(n).fill(-1);
+  const nE = elB.length + 1, nS = slB.length + 1, cntE = new Float64Array(nE), cntS = new Float64Array(nS);
+  let tot = 0, sumZ = 0, sumS = 0;
+  const g = (i, j) => z[Math.min(ny - 1, Math.max(0, j)) * nx + Math.min(nx - 1, Math.max(0, i))];
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const k = j * nx + i, v = z[k]; if (v !== v) continue;
+    let zl = g(i - 1, j), zr = g(i + 1, j), zd = g(i, j - 1), zu = g(i, j + 1);
+    if (zl !== zl) zl = v; if (zr !== zr) zr = v; if (zd !== zd) zd = v; if (zu !== zu) zu = v;
+    const sd = Math.atan(Math.hypot((zr - zl) / (2 * c), (zu - zd) / (2 * c))) * 180 / Math.PI;
+    ec[k] = C.classOf(v, elB); sc[k] = C.classOf(sd, slB);
+    if (!mask || mask[k]) { tot++; sumZ += v; sumS += sd; cntE[ec[k]]++; cntS[sc[k]]++; }
+  }
+  // 최고·최저점: 원래 지형 격자 기준 (범위 안)
+  let hi = null, lo = null;
+  for (let j = 0; j < D.ny; j++) for (let i = 0; i < D.nx; i++) {
+    const v = D.z[j * D.nx + i]; if (v !== v) continue;
+    const x = D.x0 + i * D.cell, y = D.y0 + j * D.cell;
+    if (mask) { const ii = Math.floor((x - x0) / c), jj = Math.floor((y - y0) / c); if (ii < 0 || jj < 0 || ii >= nx || jj >= ny || !mask[jj * nx + ii]) continue; }
+    if (!hi || v > hi.z) hi = { x, y, z: v }; if (!lo || v < lo.z) lo = { x, y, z: v };
+  }
+  const elC = elB.map((_, q) => q).concat(elB.length).map(k => palAt(EL_PAL, nE > 1 ? k / (nE - 1) : 0.5));
+  const slC = [...Array(nS).keys()].map(k => palAt(SL_PAL, nS > 1 ? k / (nS - 1) : 0));
+  // 화면용 분류 이미지 (전체 범위, 범위 밖은 흐리게)
+  const mk = (cls, cols) => { const cv3 = document.createElement('canvas'); cv3.width = nx; cv3.height = ny; const gg = cv3.getContext('2d'), im = gg.createImageData(nx, ny);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const k = j * nx + i, q = cls[k]; if (q < 0) continue; const p = ((ny - 1 - j) * nx + i) * 4, col = cols[q], dim = mask && !mask[k];
+      im.data[p] = dim ? (col[0] + 2 * 238) / 3 : col[0]; im.data[p + 1] = dim ? (col[1] + 2 * 236) / 3 : col[1]; im.data[p + 2] = dim ? (col[2] + 2 * 230) / 3 : col[2]; im.data[p + 3] = 255; }
+    gg.putImageData(im, 0, 0); return cv3; };
+  S.an = { c, nx, ny, x0, y0, ec, sc, mask, elB, slB, elC, slC, cntE, cntS, tot, hi, lo, meanZ: sumZ / tot, meanS: sumS / tot,
+    elL: C.classLabels(elB, 'm'), slL: C.classLabels(slB, '°'), area: zone ? (zone.role !== '기타' ? zone.role + ' 구역계' : zone.name) : '도엽 전체', elCv: mk(ec, elC), slCv: mk(sc, slC) };
+  renderAnInfo(); drawAnMarker(); drawTexture();
+  for (const id of ['#anshp', '#anel', '#ansl']) $(id).disabled = false;
+}
+function renderAnInfo() {
+  const A = S.an; if (!A) { $('#aninfo').innerHTML = ''; return; }
+  const ca = A.c * A.c, tab = (title, L, cols, cnt) => `<table class="antab"><tr><th>${title}</th><th>면적(㎡)</th><th>비율</th></tr>` +
+    L.map((l, k) => `<tr><td><i style="background:${rgbHex(cols[k])}"></i>${esc(l)}</td><td>${fmt(cnt[k] * ca)}</td><td>${A.tot ? (cnt[k] / A.tot * 100).toFixed(1) : 0}%</td></tr>`).join('') +
+    `<tr><td><b>합계</b></td><td><b>${fmt(A.tot * ca)}</b></td><td>100%</td></tr></table>`;
+  const pt = p => p ? `<b>${p.z.toFixed(1)} m</b> <span class="code">(X ${p.x.toFixed(1)}, Y ${p.y.toFixed(1)})</span>` : '-';
+  $('#aninfo').innerHTML = `<div class="peak">범위: ${esc(A.area)} · 셀 ${A.c} m<br>▲ 최고점 ${pt(A.hi)}<br>▼ 최저점 ${pt(A.lo)}<br>표고차 ${A.hi && A.lo ? (A.hi.z - A.lo.z).toFixed(1) : '-'} m · 평균 표고 ${A.meanZ.toFixed(1)} m · 평균 경사 ${A.meanS.toFixed(1)}°</div>` +
+    tab('표고', A.elL, A.elC, A.cntE) + tab('경사', A.slL, A.slC, A.cntS);
+}
+function labelSprite(text, color) {
+  const cv3 = document.createElement('canvas'), g = cv3.getContext('2d'), f = 'bold 44px "Noto Sans KR",sans-serif';
+  g.font = f; const w = Math.ceil(g.measureText(text).width) + 36; cv3.width = w; cv3.height = 72;
+  g.font = f; g.fillStyle = 'rgba(20,24,32,.82)'; g.beginPath(); g.roundRect(0, 0, w, 72, 16); g.fill();
+  g.fillStyle = color; g.textBaseline = 'middle'; g.fillText(text, 18, 38);
+  const t = new THREE.CanvasTexture(cv3); t.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, sizeAttenuation: false }));
+  const hgt = 0.032; sp.scale.set(hgt * w / 72, hgt, 1); sp.center.set(0.5, 0); sp.renderOrder = 10; return sp;
+}
+function drawAnMarker() {
+  while (anMarker.children.length) { const o = anMarker.children.pop(); o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); }
+  const A = S.an; if (!A || !$('#anmark').checked) return;
+  const ex = +$('#exag').value, s = (S.diag || 4000) / 300;
+  for (const [p, txt, col] of [[A.hi, `▲ 최고 ${A.hi?.z.toFixed(1)}m`, '#ffd54f'], [A.lo, `▼ 최저 ${A.lo?.z.toFixed(1)}m`, '#80deea']]) {
+    if (!p) continue;
+    const x = p.x - S.o[0], y = p.y - S.o[1], z0 = p.z * ex;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(s * 0.1, s * 0.1, s * 4, 8), new THREE.MeshBasicMaterial({ color: col, depthTest: false }));
+    pole.rotation.x = Math.PI / 2; pole.position.set(x, y, z0 + s * 2); pole.renderOrder = 9; anMarker.add(pole);
+    const sp = labelSprite(txt, col); sp.position.set(x, y, z0 + s * 4.2); anMarker.add(sp);
+  }
+}
+function buildAnZip() {
+  const A = S.an, ca = A.c * A.c, sheet = S.topo.map(t => t.sheet?.id).filter(Boolean).join('-') || 'model';
+  const prj = C.prjWKT(S.epsg), files = {};
+  const polyLayer = (pre, cls, L, B, cnt, unit) => {
+    const geoms = [], rows = [];
+    const m = A.mask ? cls.map((v, k) => A.mask[k] ? v : -1) : cls;
+    for (let k = 0; k < L.length; k++) {
+      if (!cnt[k]) continue;
+      geoms.push(C.polygonize(m, A.nx, A.ny, A.x0, A.y0, A.c, k));
+      rows.push({ GRADE: k + 1, LABEL: L[k], LOW: k ? B[k - 1] : null, HIGH: k < B.length ? B[k] : null, UNIT: unit, AREA_M2: cnt[k] * ca, RATIO: cnt[k] / A.tot * 100, CELL_M: A.c });
+    }
+    const { shp, shx } = C.writeShp(5, geoms);
+    const dbf = C.writeDbf([{ name: 'GRADE', type: 'N', len: 4 }, { name: 'LABEL', type: 'C', len: 40 }, { name: 'LOW', type: 'N', len: 10, dec: 2 }, { name: 'HIGH', type: 'N', len: 10, dec: 2 }, { name: 'UNIT', type: 'C', len: 6 }, { name: 'AREA_M2', type: 'N', len: 16, dec: 2 }, { name: 'RATIO', type: 'N', len: 8, dec: 2 }, { name: 'CELL_M', type: 'N', len: 8, dec: 2 }], rows);
+    Object.assign(files, { [`${pre}.shp`]: shp, [`${pre}.shx`]: shx, [`${pre}.dbf`]: dbf, [`${pre}.prj`]: strToU8(prj), [`${pre}.cpg`]: strToU8('UTF-8') });
+  };
+  polyLayer(`ELEV_${sheet}`, A.ec, A.elL, A.elB, A.cntE, 'm');
+  polyLayer(`SLOPE_${sheet}`, A.sc, A.slL, A.slB, A.cntS, 'deg');
+  const pts = [[A.hi, '최고점'], [A.lo, '최저점']].filter(q => q[0]);
+  const P = C.writeShp(1, pts.map(q => [q[0].x, q[0].y]));
+  Object.assign(files, { [`PEAK_${sheet}.shp`]: P.shp, [`PEAK_${sheet}.shx`]: P.shx, [`PEAK_${sheet}.prj`]: strToU8(prj), [`PEAK_${sheet}.cpg`]: strToU8('UTF-8'),
+    [`PEAK_${sheet}.dbf`]: C.writeDbf([{ name: 'TYPE', type: 'C', len: 20 }, { name: 'ELEV', type: 'N', len: 10, dec: 2 }, { name: 'X', type: 'N', len: 14, dec: 3 }, { name: 'Y', type: 'N', len: 14, dec: 3 }], pts.map(([p, t]) => ({ TYPE: t, ELEV: p.z, X: p.x, Y: p.y }))) });
+  const rowsCsv = [['구분', '등급', '구간', '면적(㎡)', '비율(%)'], ...A.elL.map((l, k) => ['표고', k + 1, l, (A.cntE[k] * ca).toFixed(2), (A.cntE[k] / A.tot * 100).toFixed(2)]), ...A.slL.map((l, k) => ['경사', k + 1, l, (A.cntS[k] * ca).toFixed(2), (A.cntS[k] / A.tot * 100).toFixed(2)]),
+    [], ['항목', '값', 'X', 'Y'], ...pts.map(([p, t]) => [t + '(m)', p.z.toFixed(2), p.x.toFixed(3), p.y.toFixed(3)]), ['평균 표고(m)', A.meanZ.toFixed(2)], ['평균 경사(°)', A.meanS.toFixed(2)], ['집계 범위', A.area], ['분석 셀(m)', A.c], ['좌표계', 'EPSG:' + S.epsg + ' ' + (C.PROJ_NAME[S.epsg] || '')]];
+  files[`TABLE_${sheet}.csv`] = strToU8('﻿' + rowsCsv.map(r => r.map(v => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v).join(',')).join('\r\n'));
+  return zipSync(files, { level: 6 });
+}
+$('#anshp').onclick = () => {
+  if (!S.an) return;
+  try { saveFile(`${baseName()}_표고경사분석_${stamp()}.zip`, new Blob([buildAnZip()], { type: 'application/zip' })); }
+  catch (e) { console.error(e); msg('SHP를 만들지 못했습니다: ' + e.message); }
+};
+$('#anrun').onclick = () => { busy('표고·경사 분석 중…'); setTimeout(() => { try { runAnalysis(); busy(); } catch (e) { console.error(e); busy('분석하지 못했습니다: ' + e.message, 1); } }, 30); };
+$('#elauto').onclick = () => { fillElAuto(); S.elAuto = true; };
+$('#elbrk').addEventListener('input', () => { S.elAuto = false; });
+$('#slstd1').onclick = () => { $('#slbrk').value = '5,15,25,35'; };
+$('#slstd2').onclick = () => { $('#slbrk').value = '15,20,25,30'; };
+$('#ancell').addEventListener('input', anCount);
+$('#anarea').addEventListener('focus', anAreaOpts);
+$('#anarea').addEventListener('mousedown', anAreaOpts);
+$('#anmark').addEventListener('change', drawAnMarker);
+$('#exag').addEventListener('change', drawAnMarker);
+$('#anel').onclick = () => { $('#base').value = 'elev'; drawTexture(); };
+$('#ansl').onclick = () => { $('#base').value = 'slope'; drawTexture(); };
+function initAnalysis() {
+  const D = S.dem; if (!D) return;
+  if (S.elAuto || !$('#elbrk').value.trim()) { $('#elstep').value = C.niceStep(D.zmax - D.zmin); fillElAuto(); S.elAuto = true; }
+  anAreaOpts(); anCount(); $('#anrun').disabled = false;
+  try { runAnalysis(); } catch (e) { console.error(e); }
+}
+
+
+// ---------- 분석 자료 내보내기 (단면·조망) ----------
+const csvU8 = rows => strToU8('﻿' + rows.map(r => r.map(v => v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v).join(',')).join('\r\n'));
+const sheetId = () => S.topo.map(t => t.sheet?.id).filter(Boolean).join('-') || 'model';
+function shpFiles(pre, type, geoms, fields, rows) {
+  const { shp, shx } = C.writeShp(type, geoms);
+  return { [`${pre}.shp`]: shp, [`${pre}.shx`]: shx, [`${pre}.dbf`]: C.writeDbf(fields, rows), [`${pre}.prj`]: strToU8(C.prjWKT(S.epsg)), [`${pre}.cpg`]: strToU8('UTF-8') };
+}
+function secZip() {
+  const D = S.secData, { a, b, L } = D, sid = sheetId(), f = {};
+  const at = d => [a.x + (b.x - a.x) * d / L, a.y + (b.y - a.y) * d / L];
+  Object.assign(f, shpFiles(`SECTION_LINE_${sid}`, 3, [[[[a.x, a.y], [b.x, b.y]]]], [{ name: 'NAME', type: 'C', len: 20 }, { name: 'LENGTH_M', type: 'N', len: 12, dec: 2 }, { name: 'X1', type: 'N', len: 14, dec: 3 }, { name: 'Y1', type: 'N', len: 14, dec: 3 }, { name: 'X2', type: 'N', len: 14, dec: 3 }, { name: 'Y2', type: 'N', len: 14, dec: 3 }],
+    [{ NAME: 'A-A\'', LENGTH_M: L, X1: a.x, Y1: a.y, X2: b.x, Y2: b.y }]));
+  const pts = D.prof.filter(p => p[1] === p[1]);
+  Object.assign(f, shpFiles(`SECTION_PROFILE_${sid}`, 1, pts.map(p => at(p[0])), [{ name: 'DIST_M', type: 'N', len: 12, dec: 2 }, { name: 'ELEV_M', type: 'N', len: 10, dec: 2 }], pts.map(p => ({ DIST_M: p[0], ELEV_M: p[1] }))));
+  const rows = [['구분', '거리(m)', 'X', 'Y', '표고(m)', '비고'], ...pts.map(p => { const [x, y] = at(p[0]); return ['지형', p[0].toFixed(2), x.toFixed(3), y.toFixed(3), p[1].toFixed(2), '']; }),
+    [], ['구분', '시작 거리(m)', '끝 거리(m)', '바닥 표고(m)', '지붕 표고(m)', '높이(m)'], ...D.blds.map(q => ['건물', q.d0.toFixed(2), q.d1.toFixed(2), q.zb.toFixed(2), q.zt.toFixed(2), (q.zt - q.zb).toFixed(2)]),
+    [], ['구분', '거리(m)', 'X', 'Y', '표고(m)', '이름'], ...D.marks.map(m => { const [x, y] = at(m.d), z = C.sampleDEM(S.dem, x, y); return ['교차', m.d.toFixed(2), x.toFixed(3), y.toFixed(3), z === z ? z.toFixed(2) : '', m.label]; }),
+    [], ['단면 길이(m)', L.toFixed(2)], ['좌표계', 'EPSG:' + S.epsg + ' ' + (C.PROJ_NAME[S.epsg] || '')]];
+  f[`SECTION_${sid}.csv`] = csvU8(rows);
+  const c = document.createElement('canvas'); c.width = 2400; c.height = 800; drawSection(c, D, +$('#secvex').value || 0, 2);
+  f[`SECTION_${sid}.png`] = (() => { const u = c.toDataURL('image/png'), s = atob(u.slice(u.indexOf(',') + 1)), arr = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) arr[i] = s.charCodeAt(i); return arr; })();
+  return zipSync(f, { level: 6 });
+}
+function vpZip() {
+  const sid = sheetId(), f = {}, vp = S.vp, az = +$('#vpaz').value, fov = +$('#vpfov').value, h = +$('#vph').value;
+  Object.assign(f, shpFiles(`VIEWPOINT_${sid}`, 1, [[vp.x, vp.y]], [{ name: 'NAME', type: 'C', len: 20 }, { name: 'GROUND_M', type: 'N', len: 10, dec: 2 }, { name: 'EYE_H_M', type: 'N', len: 8, dec: 2 }, { name: 'AZIMUTH', type: 'N', len: 6, dec: 0 }, { name: 'TILT', type: 'N', len: 6, dec: 0 }, { name: 'FOV', type: 'N', len: 6, dec: 0 }],
+    [{ NAME: '조망점', GROUND_M: vp.z, EYE_H_M: h, AZIMUTH: az, TILT: +$('#vptilt').value, FOV: fov }]));
+  const R = +$('#vsr').value, fan = [[vp.x, vp.y]];
+  for (let k = 0; k <= 32; k++) { const t = (az - fov / 2 + fov * k / 32) * Math.PI / 180; fan.push([vp.x + Math.sin(t) * R, vp.y + Math.cos(t) * R]); }
+  fan.push([vp.x, vp.y]);
+  Object.assign(f, shpFiles(`VIEW_SECTOR_${sid}`, 5, [[fan]], [{ name: 'AZIMUTH', type: 'N', len: 6 }, { name: 'FOV', type: 'N', len: 6 }, { name: 'RADIUS_M', type: 'N', len: 10 }], [{ AZIMUTH: az, FOV: fov, RADIUS_M: R }]));
+  const rows = [['항목', '값'], ['X', vp.x.toFixed(3)], ['Y', vp.y.toFixed(3)], ['지반고(m)', vp.z.toFixed(2)], ['눈높이(m)', h], ['방위(°)', az], ['상하각(°)', $('#vptilt').value], ['화각(°)', fov]];
+  const G = S.vsG;
+  if (G) {
+    const D = S.dem, cls = new Int16Array(G.out.length); for (let k = 0; k < cls.length; k++) cls[k] = G.out[k] - 1;
+    const ca = D.cell * D.cell, geoms = [], recs = [];
+    for (const [k, nm] of [[1, '보임'], [0, '안 보임']]) {
+      const cnt = k ? G.vis : G.all - G.vis; if (!cnt) continue;
+      geoms.push(C.polygonize(cls, D.nx, D.ny, D.x0 - D.cell / 2, D.y0 - D.cell / 2, D.cell, k));
+      recs.push({ VISIBLE: k, LABEL: nm, AREA_M2: cnt * ca, RATIO: cnt / G.all * 100 });
+    }
+    Object.assign(f, shpFiles(`VIEWSHED_${sid}`, 5, geoms, [{ name: 'VISIBLE', type: 'N', len: 2 }, { name: 'LABEL', type: 'C', len: 20 }, { name: 'AREA_M2', type: 'N', len: 16, dec: 2 }, { name: 'RATIO', type: 'N', len: 8, dec: 2 }], recs));
+    rows.push(['가시권 반경(m)', G.R], ['분석 범위', G.sector ? '화각 안' : '360°'], ['보이는 면적(㎡)', (G.vis * ca).toFixed(2)], ['안 보이는 면적(㎡)', ((G.all - G.vis) * ca).toFixed(2)], ['보이는 비율(%)', (G.vis / G.all * 100).toFixed(2)], ['격자(m)', D.cell.toFixed(2)]);
+  } else rows.push(['가시권', '분석하지 않음 (가시권 표시를 켜면 함께 저장됩니다)']);
+  rows.push(['좌표계', 'EPSG:' + S.epsg + ' ' + (C.PROJ_NAME[S.epsg] || '')]);
+  f[`VIEWPOINT_${sid}.csv`] = csvU8(rows);
+  return zipSync(f, { level: 6 });
+}
+const zipSave = (name, fn) => { try { saveFile(name, new Blob([fn()], { type: 'application/zip' })); } catch (e) { console.error(e); msg('만들지 못했습니다: ' + e.message); } };
+$('#secdata').onclick = () => { if (S.secData) zipSave(`${baseName()}_단면자료_${stamp()}.zip`, secZip); };
+$('#vpdata').onclick = () => { if (S.vp) zipSave(`${baseName()}_조망점자료_${stamp()}.zip`, vpZip); };
+$('#e-secpng').onclick = () => $('#secsave').onclick();
+$('#e-secdata').onclick = () => $('#secdata').onclick();
+$('#e-vppng').onclick = () => $('#vpshot').onclick();
+$('#e-vpdata').onclick = () => $('#vpdata').onclick();
+$('#e-anshp').onclick = () => $('#anshp').onclick();
+setInterval(() => {
+  const sec = !!S.secData, vp = !!S.vp, an = !!S.an;
+  $('#secdata').disabled = !sec; $('#e-secpng').disabled = !sec; $('#e-secdata').disabled = !sec;
+  $('#vpdata').disabled = !vp; $('#e-vppng').disabled = !vp; $('#e-vpdata').disabled = !vp; $('#e-anshp').disabled = !an;
+  $('#e-hint').textContent = [!sec && '단면: 5. 분석에서 단면을 그리면 켜집니다', !vp && '조망점: 조망점을 찍으면 켜집니다'].filter(Boolean).join(' · ');
+}, 500);
+
 // ---------- 저장 ----------
+function canvasBlob(c, type = 'image/png', q) {
+  const u = c.toDataURL(type, q), b = atob(u.slice(u.indexOf(',') + 1)), arr = new Uint8Array(b.length);
+  for (let i = 0; i < b.length; i++) arr[i] = b.charCodeAt(i);
+  return new Blob([arr], { type });
+}
+function offerLink(name, data) {
+  const u = URL.createObjectURL(data instanceof Blob ? data : new Blob([data]));
+  const el = document.createElement('a'); el.href = u; el.download = name; document.body.appendChild(el); el.click(); el.remove();
+  const box = $('#dlpop'); box.hidden = false;
+  box.innerHTML = `<span>파일이 준비됐습니다. 저장되지 않았다면 눌러 주세요.</span><a class="dlbtn" href="${u}" download="${esc(name)}">${esc(name)} 저장</a><button class="x" type="button" aria-label="닫기">✕</button>`;
+  box.querySelector('.x').onclick = () => { box.hidden = true; };
+  box.querySelector('.dlbtn').onclick = () => setTimeout(() => { box.hidden = true; }, 300);
+  setTimeout(() => URL.revokeObjectURL(u), 10 * 60000);
+}
 let DL;
 async function saveFile(name, data) {
   try { if (DL === undefined) DL = window.claude?.use ? await window.claude.use('downloads') : null; } catch (e) { DL = null; }
   if (!DL) {
-    if (!window.claude) { const u = URL.createObjectURL(data instanceof Blob ? data : new Blob([data])); const el = document.createElement('a'); el.href = u; el.download = name; document.body.appendChild(el); el.click(); el.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); msg('저장했습니다: ' + name); return; }
+    if (!window.claude) { offerLink(name, data); return; }
     msg('이 화면에서는 파일 저장이 허용되지 않습니다.'); return;
   }
   try { await DL.save({ filename: name, data }); msg('저장했습니다: ' + name); }
@@ -1242,19 +1484,27 @@ function infoText(extra = '') {
     S.diff ? `기정 ${Math.round(S.diff.aG)}㎡ / 변경 ${Math.round(S.diff.aB)}㎡ / 편입 ${Math.round(S.diff.aInc)}㎡ / 제척 ${Math.round(S.diff.aExc)}㎡` : '', extra,
     '참고용 자료이며 공식 측량성과가 아닙니다.'].filter(Boolean).join('\r\n');
 }
-$('#shotbtn').onclick = async () => {
+function shotNow(suffix) {
   const k = +$('#shot').value, w = cv.clientWidth, h = cv.clientHeight;
   const lim = Math.min(renderer.capabilities.maxTextureSize || 8192, 8192);
   const kk = Math.max(1, Math.min(k, Math.floor(lim / Math.max(w, h))));
-  busy('이미지 렌더링 중…'); await tick();
   const pr = renderer.getPixelRatio();
   renderer.setPixelRatio(1); renderer.setSize(w * kk, h * kk, false); composer.setPixelRatio(1); composer.setSize(w * kk, h * kk); gtao.setSize(w * kk, h * kk);
+  if (S.vpOn) applyVP();
   renderFrame();
-  const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
-  renderer.setPixelRatio(pr); composer.setPixelRatio(pr); resize(); busy();
-  await saveFile(`${baseName()}_${stamp()}.png`, blob);
+  const blob = canvasBlob(cv);
+  renderer.setPixelRatio(pr); composer.setPixelRatio(pr); resize(); if (S.vpOn) applyVP();
+  return saveFile(`${baseName()}_${suffix}_${stamp()}.png`, blob);
+}
+$('#shotbtn').onclick = () => shotNow('렌더');
+$('#vpshot').onclick = () => {
+  if (!S.vp) return;
+  const was = S.vpOn; if (!was) { $('#vpon').checked = true; $('#vpon').onchange(); }
+  const r = shotNow(`조망_방위${$('#vpaz').value}_화각${$('#vpfov').value}`);
+  if (!was) { $('#vpon').checked = false; $('#vpon').onchange(); }
+  return r;
 };
-$('#xtex').onclick = async () => { const blob = await new Promise(r => S.tex.toBlob(r, 'image/png')); saveFile(`${baseName()}_지형이미지.png`, blob); };
+$('#xtex').onclick = () => saveFile(`${baseName()}_지형이미지.png`, canvasBlob(S.tex));
 
 function exportMeshes() {
   const out = [];

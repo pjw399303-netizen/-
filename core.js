@@ -290,3 +290,107 @@ export function minRect(ring) {
   if (u1 - u0 >= v1 - v0) return { area: best.area, L: u1 - u0, W: v1 - v0, pts: [P(u0, v0), P(u1, v0), P(u1, v1), P(u0, v1)] };
   return { area: best.area, L: v1 - v0, W: u1 - u0, pts: [P(u0, v1), P(u0, v0), P(u1, v0), P(u1, v1)] };
 }
+
+// ---------- 표고·경사 분석 / SHP ----------
+export function parseBreaks(s) {
+  return [...new Set(String(s).split(/[,\s]+/).map(Number).filter(v => isFinite(v)))].sort((a, b) => a - b);
+}
+export function niceStep(range) {
+  for (const s of [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500]) if (range / s <= 8) return s;
+  return 1000;
+}
+export function autoBreaks(zmin, zmax, step) {
+  const out = []; for (let v = Math.ceil(zmin / step) * step; v < zmax; v += step) if (v > zmin) out.push(v);
+  return out;
+}
+export function classOf(v, br) { let k = 0; while (k < br.length && v >= br[k]) k++; return k; }
+export function classLabels(br, unit) {
+  const n = br.length + 1, L = [];
+  for (let k = 0; k < n; k++) {
+    if (k === 0) L.push(br.length ? `${br[0]}${unit} 미만` : '전체');
+    else if (k === n - 1) L.push(`${br[k - 1]}${unit} 이상`);
+    else L.push(`${br[k - 1]}~${br[k]}${unit}`);
+  }
+  return L;
+}
+// 격자 분류값(cls: Int16Array, -1 = 제외) → 등급별 링(시계방향 외곽, 반시계 구멍)
+export function polygonize(cls, nx, ny, x0, y0, c, k) {
+  const W = nx + 1, head = new Int32Array(W * (ny + 1)).fill(-1);
+  const es = [], ed = [], nxt = [];
+  const add = (v, d) => { es.push(v); ed.push(d); nxt.push(head[v]); head[v] = es.length - 1; };
+  const at = (i, j) => (i < 0 || j < 0 || i >= nx || j >= ny) ? -2 : cls[j * nx + i];
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    if (cls[j * nx + i] !== k) continue;
+    if (at(i - 1, j) !== k) add(j * W + i, 0);             // 왼쪽 변: 북쪽으로
+    if (at(i, j + 1) !== k) add((j + 1) * W + i, 1);       // 위 변: 동쪽으로
+    if (at(i + 1, j) !== k) add((j + 1) * W + i + 1, 2);   // 오른쪽 변: 남쪽으로
+    if (at(i, j - 1) !== k) add(j * W + i + 1, 3);         // 아래 변: 서쪽으로
+  }
+  const used = new Uint8Array(es.length), rings = [];
+  const endV = (v, d) => d === 0 ? v + W : d === 1 ? v + 1 : d === 2 ? v - W : v - 1;
+  for (let e0 = 0; e0 < es.length; e0++) {
+    if (used[e0]) continue;
+    const ring = []; let e = e0, prev = -1;
+    for (;;) {
+      used[e] = 1; const v = es[e], d = ed[e];
+      if (d !== prev) ring.push(v); prev = d;
+      const w = endV(v, d); let best = -1, bs = 9;
+      for (let q = head[w]; q !== -1; q = nxt[q]) { const s = ((ed[q] - d) + 4) % 4, sc = s === 1 ? 0 : s === 0 ? 1 : s === 3 ? 2 : 3; if (sc < bs) { bs = sc; best = q; } }
+      if (best === -1 || best === e0 || used[best]) break;
+      e = best;
+    }
+    const pts = ring.map(v => [x0 + (v % W) * c, y0 + Math.floor(v / W) * c]);
+    pts.push(pts[0]); rings.push(pts);
+  }
+  return rings;
+}
+function bboxOf(pts) { let a = Infinity, b = Infinity, cc = -Infinity, d = -Infinity; for (const p of pts) { if (p[0] < a) a = p[0]; if (p[1] < b) b = p[1]; if (p[0] > cc) cc = p[0]; if (p[1] > d) d = p[1]; } return [a, b, cc, d]; }
+// type 5 = 폴리곤(geoms: 링 배열), 3 = 선(geoms: 선 배열), 1 = 점(geoms: [x,y])
+export function writeShp(type, geoms) {
+  const recs = geoms.map(g => {
+    if (type === 1) { const b = new DataView(new ArrayBuffer(20)); b.setInt32(0, 1, true); b.setFloat64(4, g[0], true); b.setFloat64(12, g[1], true); return { buf: b.buffer, bb: [g[0], g[1], g[0], g[1]] }; }
+    const np = g.reduce((s, r) => s + r.length, 0), len = 44 + 4 * g.length + 16 * np, b = new DataView(new ArrayBuffer(len));
+    const bb = bboxOf(g.flat());
+    b.setInt32(0, type, true); bb.forEach((v, q) => b.setFloat64(4 + 8 * q, v, true)); b.setInt32(36, g.length, true); b.setInt32(40, np, true);
+    let o = 44, idx = 0; for (const r of g) { b.setInt32(o, idx, true); o += 4; idx += r.length; }
+    for (const r of g) for (const p of r) { b.setFloat64(o, p[0], true); b.setFloat64(o + 8, p[1], true); o += 16; }
+    return { buf: b.buffer, bb };
+  });
+  const BB = recs.length ? recs.reduce((a, r) => [Math.min(a[0], r.bb[0]), Math.min(a[1], r.bb[1]), Math.max(a[2], r.bb[2]), Math.max(a[3], r.bb[3])], [Infinity, Infinity, -Infinity, -Infinity]) : [0, 0, 0, 0];
+  const shpLen = 100 + recs.reduce((s, r) => s + 8 + r.buf.byteLength, 0), shxLen = 100 + 8 * recs.length;
+  const shp = new Uint8Array(shpLen), shx = new Uint8Array(shxLen), S = new DataView(shp.buffer), X = new DataView(shx.buffer);
+  for (const [V, L] of [[S, shpLen], [X, shxLen]]) { V.setInt32(0, 9994); V.setInt32(24, L / 2); V.setInt32(28, 1000, true); V.setInt32(32, type, true); BB.forEach((v, q) => V.setFloat64(36 + 8 * q, v, true)); }
+  let o = 100;
+  recs.forEach((r, i) => { X.setInt32(100 + 8 * i, o / 2); X.setInt32(104 + 8 * i, r.buf.byteLength / 2); S.setInt32(o, i + 1); S.setInt32(o + 4, r.buf.byteLength / 2); shp.set(new Uint8Array(r.buf), o + 8); o += 8 + r.buf.byteLength; });
+  return { shp, shx };
+}
+// fields: [{name, type:'C'|'N', len, dec}], rows: 객체 배열. 문자는 UTF-8(.cpg 동봉)
+export function writeDbf(fields, rows) {
+  const enc = new TextEncoder(), hl = 32 + 32 * fields.length + 1, rl = 1 + fields.reduce((s, f) => s + f.len, 0);
+  const out = new Uint8Array(hl + rl * rows.length + 1), V = new DataView(out.buffer), d = new Date();
+  out[0] = 3; out[1] = d.getFullYear() - 1900; out[2] = d.getMonth() + 1; out[3] = d.getDate();
+  V.setUint32(4, rows.length, true); V.setUint16(8, hl, true); V.setUint16(10, rl, true);
+  fields.forEach((f, i) => { const o = 32 + 32 * i; out.set(enc.encode(f.name.slice(0, 10)), o); out[o + 11] = f.type.charCodeAt(0); out[o + 16] = f.len; out[o + 17] = f.dec || 0; });
+  out[hl - 1] = 0x0d;
+  rows.forEach((r, n) => {
+    let o = hl + rl * n; out[o++] = 0x20;
+    for (const f of fields) {
+      const v = r[f.name]; let b;
+      if (f.type === 'N') { const s = v == null || !isFinite(v) ? '' : Number(v).toFixed(f.dec || 0); b = enc.encode(s.padStart(f.len).slice(-f.len)); }
+      else { let s = v == null ? '' : String(v); b = enc.encode(s); while (b.length > f.len) { s = s.slice(0, -1); b = enc.encode(s); } const p = new Uint8Array(f.len).fill(0x20); p.set(b); b = p; }
+      out.set(b, o); o += f.len;
+    }
+  });
+  out[out.length - 1] = 0x1a;
+  return out;
+}
+export function prjWKT(epsg) {
+  const p = PROJ[epsg]; if (!p) return '';
+  const g = k => { const m = p.match(new RegExp('\\+' + k + '=([^ ]+)')); return m ? m[1] : null; };
+  if (g('proj') === 'longlat') return 'GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]';
+  const bes = g('ellps') === 'bessel';
+  const gcs = bes ? 'GEOGCS["GCS_Korean_Datum_1985",DATUM["D_Korean_Datum_1985",SPHEROID["Bessel_1841",6377397.155,299.1528128]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]'
+    : 'GEOGCS["GCS_Korea_2000",DATUM["D_Korea_2000",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]';
+  const name = (bes ? 'Korean_1985_' : 'Korea_2000_') + (PROJ_NAME[epsg] ? 'EPSG_' + epsg : 'TM');
+  return `PROJCS["${name}",${gcs},PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",${+g('x_0')}],PARAMETER["False_Northing",${+g('y_0')}],PARAMETER["Central_Meridian",${+g('lon_0')}],PARAMETER["Scale_Factor",${+g('k')}],PARAMETER["Latitude_Of_Origin",${+g('lat_0')}],UNIT["Meter",1.0]]`;
+}
