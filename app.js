@@ -6,10 +6,10 @@ const tick = () => new Promise(r => setTimeout(r, 30));
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const fmt = (v, d = 0) => Number(v).toLocaleString('ko-KR', { maximumFractionDigits: d, minimumFractionDigits: d });
 
-const S = { topo: [], zones: [], orthos: [], world: {}, shpZip: null, shpParts: {}, shpName: '', cats: {}, counts: {}, bset: {}, epsg: 5186, epsgAuto: true, dem: null, o: [0, 0], ents: [], built: false, groups: {}, shpIdx: null, diff: null, sec: [], secMode: false };
+const S = { loose: {}, topo: [], zones: [], orthos: [], world: {}, shpZip: null, shpParts: {}, shpName: '', cats: {}, counts: {}, bset: {}, epsg: 5186, epsgAuto: true, dem: null, o: [0, 0], ents: [], built: false, groups: {}, shpIdx: null, diff: null, sec: [], secMode: false };
 
 // ---------- 좌표계 선택 ----------
-for (const k of [5186, 5185, 5187, 5188, 5179]) $('#epsg').insertAdjacentHTML('beforeend', `<option value="${k}">EPSG:${k} ${C.PROJ_NAME[k]}</option>`);
+for (const k of [5186, 5185, 5187, 5188, 5179, 5174, 5173, 5176, 5177]) $('#epsg').insertAdjacentHTML('beforeend', `<option value="${k}">EPSG:${k} ${C.PROJ_NAME[k]}</option>`);
 $('#epsg').onchange = () => { S.epsg = +$('#epsg').value; S.epsgAuto = false; info(); };
 
 // ---------- 슬라이더 표시 ----------
@@ -17,6 +17,24 @@ for (const sl of document.querySelectorAll('.sl')) {
   const r = sl.querySelector('input'), o = sl.querySelector('output');
   const show = () => o.textContent = r.value; show(); r.addEventListener('input', show);
 }
+// ---------- 화면 스타일 (밝게·어둡게·지도형) ----------
+const SCENE_BG = { light: '#e9ede9', dark: '#2b3036', map: '#eaeef5' };
+function setUI(t) {
+  if (!SCENE_BG[t]) t = 'light';
+  document.documentElement.dataset.ui = t;
+  for (const b of document.querySelectorAll('.uisw button')) b.setAttribute('aria-pressed', b.dataset.ui === t);
+  try { localStorage.setItem('ui', t); } catch (e) { }
+  if (!$('#hq').checked) scene.background = new THREE.Color(SCENE_BG[t]);
+  setTimeout(resize, 30);
+}
+for (const b of document.querySelectorAll('.uisw button')) b.onclick = () => setUI(b.dataset.ui);
+// ---------- 탭 ----------
+function showTab(t) {
+  for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', b.dataset.tab === t);
+  for (const p of document.querySelectorAll('.tabp')) p.hidden = p.dataset.tab !== t;
+}
+for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => showTab(b.dataset.tab);
+for (const l of document.querySelectorAll('[data-goto]')) l.onclick = ev => { ev.preventDefault(); showTab(l.dataset.goto); };
 const today = new Date(); $('#sdate').value = `${today.getFullYear()}-12-21`;
 
 // ---------- 3D 기본 ----------
@@ -25,7 +43,8 @@ const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, preserve
 renderer.setPixelRatio(Math.min(2, devicePixelRatio));
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
-scene.background = new THREE.Color('#e6edf3');
+queueMicrotask(() => { let u = 'light'; try { u = localStorage.getItem('ui') || 'light'; } catch (e) { } setUI(u); });
+scene.background = new THREE.Color(SCENE_BG[document.documentElement.dataset.ui] || SCENE_BG.light);
 const cam = new THREE.PerspectiveCamera(38, 1, 2, 120000);
 cam.up.set(0, 0, 1); cam.position.set(-1500, -2500, 1500);
 const ctl = new OrbitControls(cam, cv);
@@ -70,7 +89,11 @@ composer.addPass(grade);
 function resize() {
   const w = cv.clientWidth, h = cv.clientHeight; if (!w || !h) return;
   renderer.setSize(w, h, false); composer.setSize(w, h); gtao.setSize(w, h);
-  cam.aspect = w / h; cam.updateProjectionMatrix();
+  cam.aspect = w / h;
+  // 지도형: 왼쪽 떠 있는 메뉴만큼 화면 중심을 오른쪽으로 옮겨 지형이 메뉴에 가리지 않게
+  const off = document.documentElement.dataset.ui === 'map' && w > 760 && !S.vpOn ? Math.min(190, w * 0.18) : 0;
+  if (off) cam.setViewOffset(w, h, -off, 0, w, h); else cam.clearViewOffset();
+  cam.updateProjectionMatrix();
 }
 new ResizeObserver(resize).observe(cv);
 const hq = () => $('#hq').checked;
@@ -102,45 +125,31 @@ async function addFiles(list) {
         else { S.zones.push(makeZone(f.name, ents)); news.zone++; }
       } else if (['tif', 'tiff', 'jpg', 'jpeg', 'png'].includes(ext)) { S.orthos.push({ name: f.name, base: base.toLowerCase(), file: f, ext }); news.ortho++; }
       else if (['tfw', 'jgw', 'pgw', 'wld', 'tifw'].includes(ext)) S.world[base.toLowerCase()] = await f.text();
-      else if (ext === 'zip') { S.shpZip = await f.arrayBuffer(); S.shpParts = {}; S.shpName = f.name; news.shp++; }
-      else if (['shp', 'dbf', 'prj', 'cpg'].includes(ext)) { S.shpParts[ext] = (ext === 'prj' || ext === 'cpg') ? await f.text() : await f.arrayBuffer(); S.shpZip = null; S.shpName = base + '.shp'; news.shp++; }
-    }
-  } catch (e) { busy('파일을 읽지 못했습니다: ' + e.message, 1); return; }
-  if (news.topo) scanLayers();
-  if (S.epsgAuto && S.topo[0]?.sheet) { S.epsg = S.topo[0].sheet.epsg; $('#epsg').value = S.epsg; }
-  renderFiles(); // ---------- 스케치업(DAE) ----------
-const xe = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
-$('#xdae').onclick = async () => {
-  busy('스케치업용 DAE 만드는 중…'); await tick();
-  try { await withTerrainLOD('dae', async () => {
-    const meshes = exportMeshes(), geo = [], fx = [], mat = [], nodes = [], seen = {};
-    meshes.forEach((m, mi) => {
-      const g = m.geometry, P = g.attributes.position.array, UV = m === S.terrain ? g.attributes.uv.array : null, I = g.index?.array;
-      const nm = m.material.name || m.name, key = nm + (UV ? '_tex' : '');
-      let mid = seen[key];
-      if (!mid) {
-        mid = seen[key] = 'mat' + Object.keys(seen).length;
-        const c = m.material.color || new THREE.Color(1, 1, 1), tr = m.material.transparent ? m.material.opacity : 1;
-        const diff = UV ? '<texture texture="samp" texcoord="UV0"/>' : `<color>${c.r.toFixed(4)} ${c.g.toFixed(4)} ${c.b.toFixed(4)} 1</color>`;
-        const np = UV ? '<newparam sid="surf"><surface type="2D"><init_from>terrainImg</init_from></surface></newparam><newparam sid="samp"><sampler2D><source>surf</source></sampler2D></newparam>' : '';
-        fx.push(`<effect id="${mid}-fx"><profile_COMMON>${np}<technique sid="common"><lambert><diffuse>${diff}</diffuse>${tr < 1 ? `<transparent opaque="A_ONE"><color>1 1 1 1</color></transparent><transparency><float>${tr}</float></transparency>` : ''}</lambert></technique></profile_COMMON></effect>`);
-        mat.push(`<material id="${mid}" name="${xe(nm)}"><instance_effect url="#${mid}-fx"/></material>`);
+      else if (ext === 'zip') {
+        const buf = await f.arrayBuffer(), files = unzipSync(new Uint8Array(buf)), names = Object.keys(files);
+        const shps = names.filter(n => /\.shp$/i.test(n)), rest = [];
+        for (const n of shps) {
+          const b = n.replace(/\.shp$/i, ''), get = x => { const k = names.find(q => q.toLowerCase() === (b + '.' + x).toLowerCase()); return k ? files[k] : null; };
+          const sx = get('shx'), nrec = sx ? (sx.length - 100) / 8 : 999, label = (b.split('/').pop() || f.name);
+          if (isZoneShp(label + ' ' + f.name, nrec)) { const p = get('prj'); S.zones.push(shpToZone(label + '.shp', files[n].buffer.slice(files[n].byteOffset, files[n].byteOffset + files[n].byteLength), get('dbf'), p ? new TextDecoder().decode(p) : null)); news.zone++; }
+          else rest.push(n);
+        }
+        if (rest.length) { S.shpZip = buf; S.shpParts = {}; S.shpName = f.name; news.shp++; }
       }
-      const gid = 'g' + mi, n = I ? I.length : P.length / 3;
-      const pf = Array.from(P, v => v.toFixed(2)).join(' ');
-      const idx = []; for (let k = 0; k < n; k++) { const v = I ? I[k] : k; idx.push(UV ? v + ' ' + v : v); }
-      geo.push(`<geometry id="${gid}" name="${xe(m.name)}"><mesh><source id="${gid}-p"><float_array id="${gid}-pa" count="${P.length}">${pf}</float_array><technique_common><accessor source="#${gid}-pa" count="${P.length / 3}" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>` +
-        (UV ? `<source id="${gid}-t"><float_array id="${gid}-ta" count="${UV.length}">${Array.from(UV, v => v.toFixed(5)).join(' ')}</float_array><technique_common><accessor source="#${gid}-ta" count="${UV.length / 2}" stride="2"><param name="S" type="float"/><param name="T" type="float"/></accessor></technique_common></source>` : '') +
-        `<vertices id="${gid}-v"><input semantic="POSITION" source="#${gid}-p"/></vertices><triangles material="m" count="${n / 3}"><input semantic="VERTEX" source="#${gid}-v" offset="0"/>${UV ? `<input semantic="TEXCOORD" source="#${gid}-t" offset="1" set="0"/>` : ''}<p>${idx.join(' ')}</p></triangles></mesh></geometry>`);
-      nodes.push(`<node id="n${mi}" name="${xe(m.name)}"><instance_geometry url="#${gid}"><bind_material><technique_common><instance_material symbol="m" target="#${mid}">${UV ? '<bind_vertex_input semantic="UV0" input_semantic="TEXCOORD" input_set="0"/>' : ''}</instance_material></technique_common></bind_material></instance_geometry></node>`);
-    });
-    const dae = `<?xml version="1.0" encoding="utf-8"?>\n<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1"><asset><contributor><authoring_tool>수치지형도 3D 스튜디오</authoring_tool></contributor><unit name="meter" meter="1"/><up_axis>Z_UP</up_axis></asset><library_images><image id="terrainImg"><init_from>terrain.jpg</init_from></image></library_images><library_effects>${fx.join('')}</library_effects><library_materials>${mat.join('')}</library_materials><library_geometries>${geo.join('')}</library_geometries><library_visual_scenes><visual_scene id="scene">${nodes.join('')}</visual_scene></library_visual_scenes><scene><instance_visual_scene url="#scene"/></scene></COLLADA>`;
-    const tex = new Uint8Array(await (await new Promise(r => S.tex.toBlob(r, 'image/jpeg', 0.92))).arrayBuffer());
-    const z = zipSync({ [`${baseName()}.dae`]: strToU8(dae), 'terrain.jpg': tex, 'info.txt': strToU8(infoText('DAE: 스케치업에서 파일 > 가져오기 > COLLADA(*.dae)로 여세요. terrain.jpg를 dae와 같은 폴더에 두어야 지형 이미지가 보입니다.')) }, { level: 6 });
-    busy(); await saveFile(`${baseName()}_sketchup_${stamp()}.zip`, new Blob([z]));
-  }); } catch (e) { console.error(e); busy('DAE 실패: ' + e.message, 1); }
-};
-info();
+      else if (['shp', 'dbf', 'prj', 'cpg', 'shx'].includes(ext)) { (S.loose[base] ||= {})[ext] = (ext === 'prj' || ext === 'cpg') ? await f.text() : await f.arrayBuffer(); news.loose = 1; }
+    }
+    // 따로 넣은 .shp/.dbf/.prj 묶음 정리
+    for (const [b, P] of Object.entries(S.loose)) {
+      if (!P.shp) continue;
+      const nrec = P.shx ? (P.shx.byteLength - 100) / 8 : 999;
+      if (isZoneShp(b, nrec)) { S.zones.push(shpToZone(b + '.shp', P.shp, P.dbf, P.prj)); news.zone++; }
+      else { S.shpParts = P; S.shpZip = null; S.shpName = b + '.shp'; news.shp++; }
+      delete S.loose[b];
+    }
+  } catch (e) { console.error(e); busy('파일을 읽지 못했습니다: ' + e.message, 1); return; }
+  if (news.topo) scanLayers();
+  if (S.epsgAuto && S.topo[0]?.sheet) { S.epsg = topoEPSG(S.topo[0]); $('#epsg').value = S.epsg; }
+  renderFiles(); info();
   $('#build').disabled = !S.topo.length;
   busy();
   if (S.built) {
@@ -155,10 +164,41 @@ info();
 function makeZone(name, ents) {
   let rings = ents.filter(e => e.type === 'POLY' && e.closed && e.pts.length >= 3).map(e => C.cleanRing(e.pts));
   if (!rings.length) rings = ents.filter(e => e.type === 'POLY' && e.pts.length >= 4).map(e => C.cleanRing(e.pts));
+  return zoneFromRings(name, rings, null);
+}
+// 도엽번호의 경위도 위치와 도면 좌표를 견줘 GRS80(5186 등)인지 베셀(5174 등)인지 고름
+function topoEPSG(t) {
+  const si = t.sheet, g = si.epsg; if (!si.lat) return g;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, n = 0;
+  for (const e of t.ents) { if (e.type !== 'POLY') continue; for (const p of e.pts) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; } if (++n > 3000) break; }
+  if (!isFinite(x0)) return g;
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, ll = [(si.lon[0] + si.lon[1]) / 2, (si.lat[0] + si.lat[1]) / 2];
+  let best = g, bd = Infinity;
+  for (const k of [g, C.BESSEL_OF[g]]) { if (!k) continue; const p = proj4(C.PROJ[4326], C.PROJ[k]).forward(ll), d = Math.hypot(p[0] - cx, p[1] - cy); if (d < bd) { bd = d; best = k; } }
+  return bd < 20000 ? best : g;
+}
+function zoneFromRings(name, rings, src) {
   const role = /기정/.test(name) ? '기정' : /변경/.test(name) ? '변경' : '기타';
   const sty = { 기정: ['#f2c200', 'dash'], 변경: ['#ff2a2a', 'dd2'], 기타: ['#ff5c8a', 'solid'] }[role];
-  return { name, raw: rings, rings: [], role, color: sty[0], style: sty[1], w: 2.5, fill: 0, src: null, area: 0 };
+  return { name, raw: rings, rings: [], role, color: sty[0], style: sty[1], w: 2.5, fill: 0, src, area: 0, on: true };
 }
+// 구역계 SHP: 이름에 건물 말이 없고, 구역·경계·기정·변경 등이 있거나 면 개수가 적으면 구역계로 봄
+const ZONE_RE = /구역|경계|기정|변경|지구|계획|zone|bound|area|부지|사업/i, BLDG_RE = /건물|bldg|build|spbd|통합|AL_D0|TL_SP/i;
+function shpToZone(name, shpB, dbfB, prj) {
+  const geoms = prj ? parseShp(shpB, prj) : parseShp(shpB);
+  const fs = Array.isArray(geoms) ? geoms : geoms.features ? geoms.features.map(f => f.geometry) : [geoms];
+  const rings = [];
+  for (const g of fs) {
+    if (!g) continue;
+    if (g.type === 'Polygon') rings.push(C.cleanRing(g.coordinates[0]));
+    else if (g.type === 'MultiPolygon') for (const p of g.coordinates) rings.push(C.cleanRing(p[0]));
+    else if (g.type === 'LineString' && g.coordinates.length >= 4) rings.push(C.cleanRing(g.coordinates));
+    else if (g.type === 'MultiLineString') for (const l of g.coordinates) if (l.length >= 4) rings.push(C.cleanRing(l));
+  }
+  if (!rings.length) throw new Error(name + ': 면(폴리곤) 자료가 없습니다');
+  return zoneFromRings(name, rings.map(r => r.map(p => [p[0], p[1]])), prj ? 4326 : null);
+}
+function isZoneShp(name, nrec) { return !BLDG_RE.test(name) && (ZONE_RE.test(name) || nrec <= 30); }
 
 function scanLayers() {
   S.counts = {};
@@ -196,6 +236,7 @@ function info() {
   const kv = [];
   const sh = S.topo.map(t => t.sheet?.id).filter(Boolean);
   if (sh.length) kv.push(['도엽', sh.join(', ')]);
+  $('#sheetchip').hidden = !sh.length; $('#sheetchip').textContent = sh.length > 1 ? sh[0] + ' 외 ' + (sh.length - 1) : (sh[0] || '');
   kv.push(['좌표계', `EPSG:${S.epsg} ${C.PROJ_NAME[S.epsg]}`]);
   const D = S.dem;
   if (D) {
@@ -249,7 +290,7 @@ async function build() {
     busy('등고선으로 지형 계산 중…'); await tick();
     S.ents = S.topo.flatMap(t => t.ents);
     const res = +$('#res').value;
-    S.dem = C.buildDEM(S.ents, S.cats, Delaunator, { cell: res || undefined });
+    S.dem = C.buildDEM(S.ents, S.cats, Delaunator, { cell: res || undefined, smooth: $('#smooth').checked });
     const D = S.dem;
     S.o = [Math.round((D.bbox[0] + D.bbox[2]) / 20) * 10, Math.round((D.bbox[1] + D.bbox[3]) / 20) * 10];
     S.ll = proj4(C.PROJ[S.epsg], C.PROJ[4326], [S.o[0], S.o[1]]);
@@ -263,10 +304,12 @@ async function build() {
     busy('건물 세우는 중…'); await tick();
     buildBuildings(); initAnalysis(); drawTexture(); buildWalls();
     frameCamera(); updateSun();
-    S.built = true; $('#empty').hidden = true;
+    S.built = true; $('#empty').hidden = true; renderShow(); drawAnMarker();
     for (const id of ['#satbtn', '#vpbtn', '#vwbtn', '#rebuild', '#secbtn', '#shotbtn', '#x3dm', '#xdae', '#xglb', '#xobj', '#xtex']) $(id).disabled = false;
     info(); busy();
     $('#d-load').open = false; $('#d-terr').open = true;
+    // 인증키가 저장돼 있으면 건물 용도·층수를 바로 불러와 용도별 색·실제 층수로 세움
+    if ($('#vwkey').value.trim() && !window.claude && /^https?:/.test(location.protocol) && !S.shpIdx) setTimeout(() => $('#vwbtn').onclick(), 300);
   } catch (e) { console.error(e); busy('만들지 못했습니다: ' + e.message, 1); }
 }
 
@@ -380,13 +423,14 @@ function buildBuildings() {
     if (!isFinite(zb)) continue;
     let h = bs.floors * (bs.fh || fh), key = e.layer, name = bs.name, color = bs.color, use = null, fromShp = false;
     if (S.shpIdx) {
-      const m = matchShp(C.centroid(ring));
+      const m = matchRing(ring);
       if (m) {
         const fl = parseFloat(m[S.fFloor]), hg = parseFloat(m[S.fHgt]);
         if (hg > 0 && hg < 600) { h = hg; fromShp = true; } else if (fl > 0 && fl < 200) { h = fl * fh; fromShp = true; }
-        use = C.useCategory(m[S.fUse]).name;
+        const uv = m[S.fUse]; if (uv != null && String(uv).trim() !== '') use = C.useCategory(uv).name;
       }
     }
+    if (!use) { const g = C.useCategory(name); if (g.name !== '기타') use = g.name; }   // 자료가 없으면 도면 레이어 이름(일반주택·공장·온실 등)으로 추정
     if (byUse) {
       const u = use ? C.useCategory(use) : { name: '기타', color: '#616161' };
       S.useCnt[u.name] = (S.useCnt[u.name] || 0) + 1;
@@ -472,7 +516,7 @@ $('#legend').addEventListener('click', e => {
 });
 for (const id of ['#roof', '#edges']) $(id).addEventListener('change', () => S.built && buildBuildings());
 $('#wshade').addEventListener('change', () => S.built && buildBuildings());
-$('#o-bld').onchange = () => { for (const m of Object.values(S.groups)) m.visible = $('#o-bld').checked; for (const l of edgeG.children) l.visible = $('#o-bld').checked; };
+$('#o-bld').onchange = () => { renderShow(); for (const m of Object.values(S.groups)) m.visible = $('#o-bld').checked; for (const l of edgeG.children) l.visible = $('#o-bld').checked; };
 
 // ---------- 건물통합정보 SHP ----------
 async function loadShp() {
@@ -539,6 +583,24 @@ function matchShp([x, y]) {
   for (const id of ids) { const p = I.polys[id]; if (x < p.a[0] || x > p.a[2] || y < p.a[1] || y > p.a[3]) continue; if (C.pointInPoly(x, y, p.r)) return p.p; }
   return null;
 }
+// 도면 건물 외곽선 안 여러 점을 찍어, 가장 많이 겹치는 건물통합정보 건물을 고름 (겹친 건물·ㄱ자 건물 대응)
+function matchRing(ring) {
+  const I = S.shpIdx; let a0 = Infinity, b0 = Infinity, a1 = -Infinity, b1 = -Infinity;
+  for (const p of ring) { a0 = Math.min(a0, p[0]); b0 = Math.min(b0, p[1]); a1 = Math.max(a1, p[0]); b1 = Math.max(b1, p[1]); }
+  const cand = new Set();
+  for (let gx = Math.floor(a0 / I.cell); gx <= Math.floor(a1 / I.cell); gx++) for (let gy = Math.floor(b0 / I.cell); gy <= Math.floor(b1 / I.cell); gy++) for (const id of I.grid.get(gx + ',' + gy) || []) { const p = I.polys[id]; if (p.a[2] >= a0 && p.a[0] <= a1 && p.a[3] >= b0 && p.a[1] <= b1) cand.add(id); }
+  if (!cand.size) return null;
+  const n = 6, pts = [C.centroid(ring)];
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const x = a0 + (a1 - a0) * (i + 0.5) / n, y = b0 + (b1 - b0) * (j + 0.5) / n; if (C.pointInPoly(x, y, ring)) pts.push([x, y]); }
+  let best = null, bs = 0;
+  for (const id of cand) {
+    const p = I.polys[id]; let s = 0;
+    for (const q of pts) if (q[0] >= p.a[0] && q[0] <= p.a[2] && q[1] >= p.a[1] && q[1] <= p.a[3] && C.pointInPoly(q[0], q[1], p.r)) s++;
+    // 같은 점수면 용도 값이 있는 쪽, 그다음 층수가 많은 쪽
+    if (s > bs || (s === bs && s > 0 && best && !best.p[S.fUse] && p.p[S.fUse])) { bs = s; best = p; }
+  }
+  return bs > 0 ? best.p : null;
+}
 for (const [id, k] of [['#f-floor', 'fFloor'], ['#f-use', 'fUse'], ['#f-hgt', 'fHgt']]) $(id).onchange = () => { S[k] = $(id).value; buildBuildings(); };
 
 // ---------- 브이월드 API (직접 운영하는 사이트에서만 동작) ----------
@@ -596,10 +658,10 @@ $('#vwbtn').onclick = async () => {
     if (S.fHgt) { const v = feats.slice(0, 600).map(f => parseFloat(f.properties?.[S.fHgt])).filter(q => q === q); if (!v.length || v.filter(q => q > 0).length / v.length < 0.3) S.fHgt = ''; }
     setIndex(feats, 4326, used === 'LT_C_BLDGINFO' ? '브이월드 건물통합정보' : '브이월드 도로명주소 건물');
     if (!S.fUse) { S.fUse = detectUse(S.shpIdx.polys, k); $('#f-use').value = S.fUse; }
-    $('#f-floor').value = S.fFloor; $('#f-use').value = S.fUse; $('#f-hgt').value = S.fHgt; $('#bcolor').value = 'use';
-    buildBuildings(); busy();
+    $('#f-floor').value = S.fFloor; $('#f-use').value = S.fUse; $('#f-hgt').value = S.fHgt; $('#bcolor').value = 'use'; S.useSel = new Set();
+    buildBuildings(); busy(); $('#d-layer').open = true; showTab('model');
     let hit = 0, tot = 0;
-    for (const e of S.ents) if (S.cats[e.layer] === 'building' && e.type === 'POLY' && e.pts.length > 2) { tot++; if (matchShp(C.centroid(C.cleanRing(e.pts)))) hit++; }
+    for (const e of S.ents) if (S.cats[e.layer] === 'building' && e.type === 'POLY' && e.pts.length > 2) { tot++; if (matchRing(C.cleanRing(e.pts))) hit++; }
     const ex = (feats.find(f => f.properties && f.properties[S.fUse]) || feats[0]).properties || {};
     $('#vwinfo').textContent = `${used} · 받은 건물 ${fmt(feats.length)}개 · 도면 건물 ${fmt(tot)}동 중 ${fmt(hit)}동 연결 · 층수 필드: ${S.fFloor || '없음'} · 용도 필드: ${S.fUse || '없음(이 자료에 용도 항목 없음)'} · 높이 필드: ${S.fHgt || '없음'}${notes.length ? ' · 참고: ' + notes.join(' / ') : ''} · 예시: ${Object.entries(ex).slice(0, 8).map(([p, q]) => p + '=' + String(q).slice(0, 10)).join(', ')}`;
   } catch (e) { console.error(e); busy(); $('#vwinfo').textContent = '실패: ' + e.message; }
@@ -630,6 +692,13 @@ async function loadOrthos() {
         const P = [[si.lon[0], si.lat[0]], [si.lon[1], si.lat[0]], [si.lon[0], si.lat[1]], [si.lon[1], si.lat[1]]].map(p => T.forward(p));
         const minx = Math.min(...P.map(p => p[0])), maxx = Math.max(...P.map(p => p[0])), maxy = Math.max(...P.map(p => p[1]));
         ox = minx - 50; oy = maxy + 50; rx = (maxx - minx + 100) / w; ry = -rx; approx = true;
+      }
+      if (!approx) {   // 영상 좌표계가 지형도와 다르면(베셀↔GRS80) 네 모서리를 옮겨 맞춤
+        const bb = [ox, oy + h * ry, ox + w * rx, oy], src = C.guessEPSG(bb, S.epsg, S.dem.bbox);
+        if (src !== S.epsg) {
+          const T = proj4(C.PROJ[src], C.PROJ[S.epsg]), a0 = T.forward([ox, oy]), a1 = T.forward([ox + w * rx, oy + h * ry]);
+          ox = a0[0]; oy = a0[1]; rx = (a1[0] - a0[0]) / w; ry = (a1[1] - a0[1]) / h; notes.push(o.name + `: EPSG:${src} → ${S.epsg} 변환`);
+        }
       }
       const [px, py] = W2C(ox, oy), pw = w * rx * S.ppm, ph = h * Math.abs(ry) * S.ppm;
       if (img) {
@@ -691,13 +760,14 @@ function drawTexture() {
   if ($('#o-adm').checked) { g.setLineDash([lw(8), lw(4)]); g.strokeStyle = '#555'; g.lineWidth = lw(1.2); each('boundary', e => { path(e.pts, e.closed); g.stroke(); }); g.setLineDash([]); }
   if (S.vs) { g.drawImage(S.vs, ddx, ddy, dw, dh); }
   // 구역계: 면 → 편입·제척 → 선
-  for (const z of S.zones) if (z.fill > 0) { g.fillStyle = hexA(z.color, z.fill); for (const r of z.rings) { path(r, 1); g.fill(); } }
-  if (S.diff) for (const [k, mp] of [['exc', S.diff.exc], ['inc', S.diff.inc]]) {
+  const ZON = S.zones.filter(z => z.on !== false);
+  for (const z of ZON) if (z.fill > 0) { g.fillStyle = hexA(z.color, z.fill); for (const r of z.rings) { path(r, 1); g.fill(); } }
+  if (S.diff && S.show.diff && ZON.some(z => z.role === '기정') && ZON.some(z => z.role === '변경')) for (const [k, mp] of [['exc', S.diff.exc], ['inc', S.diff.inc]]) {
     const st = S.diff.sty[k]; if (st.a <= 0) continue; g.fillStyle = hexA(st.c, st.a);
     for (const poly of mp) { g.beginPath(); for (const r of poly) r.forEach((p, i) => { const [x, y] = W2C(p[0], p[1]); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.fill('evenodd'); }
   }
-  const chg = S.zones.filter(z => z.role === '변경').flatMap(z => z.rings);
-  for (const z of [...S.zones].sort((a, b) => (a.role === '변경') - (b.role === '변경'))) {
+  const chg = ZON.filter(z => z.role === '변경').flatMap(z => z.rings);
+  for (const z of [...ZON].sort((a, b) => (a.role === '변경') - (b.role === '변경'))) {
     g.strokeStyle = z.color; g.lineWidth = Math.max(2.5, z.w * ppm);
     g.setLineDash((DASH[z.style] || []).map(v => Math.max(1.5, v * ppm * (z.w / 2.5))));
     for (const r of z.rings) {
@@ -760,14 +830,15 @@ function prepZones() {
   } else S.diff = null;
 }
 function renderZones() {
-  const eo = [5186, 5185, 5187, 5188, 5174, 5173, 5176, 5177, 5179].map(k => `<option value="${k}">${k} ${C.PROJ_NAME[k]}</option>`).join('');
+  const eo = [5186, 5185, 5187, 5188, 5174, 5173, 5176, 5177, 5179, 4326].map(k => `<option value="${k}">${k} ${C.PROJ_NAME[k] || (k === 4326 ? 'WGS84 경위도 (.prj)' : '')}</option>`).join('');
   $('#zones').innerHTML = S.zones.map((z, i) => `<div class="zone" data-i="${i}">
-    <div class="row"><b style="flex:1;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(z.name)}</b><span class="code">${z.area ? fmt(z.area) + ' ㎡' : ''}</span></div>
+    <div class="row"><label class="chk" style="flex:1;min-width:0"><input type="checkbox" data-f="on" ${z.on !== false ? 'checked' : ''} aria-label="표시"><b style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(z.name)}</b></label><span class="code">${z.area ? fmt(z.area) + ' ㎡' : ''}</span></div>
     <div class="grid2"><select data-f="role" aria-label="역할"><option>기정</option><option>변경</option><option>기타</option></select><select data-f="src" aria-label="원본 좌표계">${eo}</select></div>
     <div class="row"><input type="color" data-f="color" value="${z.color}" aria-label="색"><select data-f="style" aria-label="선 종류" style="flex:1"><option value="solid">실선</option><option value="dash">점선</option><option value="dd1">일점쇄선</option><option value="dd2">이점쇄선</option><option value="dot">점</option></select><input type="number" data-f="w" value="${z.w}" min="0.5" max="15" step="0.5" aria-label="굵기(m)" style="width:62px"></div>
     <div class="sl">면 채움<input type="range" data-f="fill" min="0" max="0.8" step="0.05" value="${z.fill}"><output>${z.fill}</output></div></div>`).join('');
   [...$('#zones').children].forEach((el, i) => { const z = S.zones[i]; el.querySelector('[data-f=role]').value = z.role; el.querySelector('[data-f=src]').value = z.src || S.epsg; el.querySelector('[data-f=style]').value = z.style; });
   $('#s-zone').textContent = S.zones.length ? `${S.zones.length}개` : '';
+  renderShow(); if (S.built) drawAnMarker();
   const d = S.diff, box = $('#diff');
   box.hidden = !d;
   if (d) box.innerHTML = `<div class="kv"><span>기정 면적</span><b>${fmt(d.aG)} ㎡</b><span>변경 면적</span><b>${fmt(d.aB)} ㎡</b><span>증감</span><b>${d.aB - d.aG >= 0 ? '+' : ''}${fmt(d.aB - d.aG)} ㎡</b></div>
@@ -783,16 +854,17 @@ $('#zones').addEventListener('input', e => {
 });
 $('#zones').addEventListener('change', e => {
   const el = e.target.closest('.zone'); if (!el) return; const z = S.zones[+el.dataset.i], f = e.target.dataset.f;
+  if (f === 'on') { z.on = e.target.checked; renderShow(); drawTexture(); buildWalls(); drawAnMarker(); return; }
   if (f === 'role') z.role = e.target.value; else if (f === 'src') z.src = +e.target.value; else if (f === 'style') z.style = e.target.value; else return;
   prepZones(); renderZones(); drawTexture(); buildWalls();
 });
 $('#diff').addEventListener('input', e => { const k = e.target.dataset.d; if (!k) return; if (e.target.type === 'color') S.diff.sty[k].c = e.target.value; else S.diff.sty[k].a = +e.target.value; drawTexture(); });
-$('#wall').onchange = buildWalls; $('#wallh').addEventListener('change', buildWalls);
+$('#wall').onchange = () => { buildWalls(); renderShow(); }; $('#wallh').addEventListener('change', buildWalls);
 function buildWalls() {
   if (S.walls) { root.remove(S.walls); S.walls.traverse(o => o.geometry && o.geometry.dispose()); S.walls = null; }
   if (!$('#wall').checked || !S.dem) return;
   const ex = +$('#exag').value, H = +$('#wallh').value;
-  const zs = S.zones.filter(z => z.role === '변경'); const list = zs.length ? zs : S.zones;
+  const ZON = S.zones.filter(z => z.on !== false), zs = ZON.filter(z => z.role === '변경'); const list = zs.length ? zs : ZON;
   const grp = new THREE.Group(); grp.name = '구역계_벽';
   for (const z of list) for (const r of z.rings) {
     const pos = [], R = [...r, r[0]], pts = [];
@@ -857,7 +929,7 @@ for (const id of ['#saz', '#sel', '#stime']) $(id).addEventListener('input', upd
 $('#sdate').onchange = updateSun; $('#sunon').onchange = updateSun;
 function applyLook() {
   const on = hq();
-  sky.visible = on; scene.background = on ? null : new THREE.Color('#e6edf3');
+  sky.visible = on; scene.background = on ? null : new THREE.Color(SCENE_BG[document.documentElement.dataset.ui] || SCENE_BG.light);
   renderer.toneMapping = on ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
   renderer.toneMappingExposure = +$('#expo').value;
   hemi.intensity = on ? 0.6 : 0.9;
@@ -1069,7 +1141,7 @@ function setVP(p) {
     if (Math.hypot(tx - p.x, ty - p.y) > 5) $('#vpaz').value = Math.round(az);
   }
   $('#vpon').disabled = false; $('#vpshot').disabled = false; $('#vpbtn').textContent = '조망점 다시 찍기'; tip('');
-  for (const r of document.querySelectorAll('#d-ana .sl output')) r.textContent = r.previousElementSibling.value;
+  for (const r of document.querySelectorAll('#d-vp .sl output')) r.textContent = r.previousElementSibling.value;
   drawVPMarker(); scheduleVS(); if (S.vpOn) applyVP();
 }
 function drawVPMarker() {
@@ -1106,7 +1178,7 @@ $('#vpclear').onclick = () => {
   drawVPMarker(); drawTexture(); tip('');
 };
 $('#vpon').onchange = () => {
-  S.vpOn = $('#vpon').checked;
+  S.vpOn = $('#vpon').checked; resize();
   if (S.vpOn) { S.camSave = { p: cam.position.clone(), t: ctl.target.clone() }; ctl.enabled = false; applyVP(); tip('조망점 시점입니다. 화면을 드래그하면 둘러볼 수 있고, 체크를 끄면 원래 화면으로 돌아갑니다.'); setTimeout(() => tip(''), 5000); }
   else { ctl.enabled = true; cam.fov = 38; cam.near = Math.max(1, (S.diag || 4000) / 5000); cam.updateProjectionMatrix(); if (S.camSave) { cam.position.copy(S.camSave.p); ctl.target.copy(S.camSave.t); } vpMarker.visible = true; tip(''); }
 };
@@ -1310,7 +1382,7 @@ function scopeStats(zone, wantGeom) {
   let hi = null, lo = null, zb = null;
   if (zone) { zb = [Infinity, Infinity, -Infinity, -Infinity]; for (const r of zone.rings) for (const p of r) { zb[0] = Math.min(zb[0], p[0]); zb[1] = Math.min(zb[1], p[1]); zb[2] = Math.max(zb[2], p[0]); zb[3] = Math.max(zb[3], p[1]); } }
   for (let j = 0; j < D.ny; j++) for (let i = 0; i < D.nx; i++) {
-    const v = D.z[j * D.nx + i]; if (v !== v) continue;
+    const v = D.zRaw[j * D.nx + i]; if (v !== v) continue;
     const x = D.x0 + i * D.cell, y = D.y0 + j * D.cell;
     if (zone && (x < zb[0] || x > zb[2] || y < zb[1] || y > zb[3] || !zone.rings.some(r => C.pointInPoly(x, y, r)))) continue;
     if (!hi || v > hi.z) hi = { x, y, z: v }; if (!lo || v < lo.z) lo = { x, y, z: v };
@@ -1376,11 +1448,38 @@ function labelSprite(text, color) {
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, sizeAttenuation: false }));
   const hgt = 0.032; sp.scale.set(hgt * w / 72, hgt, 1); sp.center.set(0.5, 0); sp.renderOrder = 10; return sp;
 }
+// 최고·최저점 표지: 도엽 전체 / 구역계별 (표시 패널에서 켜고 끔)
+S.show = { pkAll: false, pkZone: true, diff: true };
+function zonePeaks(z) {
+  if (z._pk && z._pk.r === z.rings && z._pk.d === S.dem) return z._pk.v;
+  const D = S.dem; let hi = null, lo = null, zb = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const r of z.rings) for (const p of r) { zb[0] = Math.min(zb[0], p[0]); zb[1] = Math.min(zb[1], p[1]); zb[2] = Math.max(zb[2], p[0]); zb[3] = Math.max(zb[3], p[1]); }
+  const i0 = Math.max(0, Math.floor((zb[0] - D.x0) / D.cell)), i1 = Math.min(D.nx - 1, Math.ceil((zb[2] - D.x0) / D.cell));
+  const j0 = Math.max(0, Math.floor((zb[1] - D.y0) / D.cell)), j1 = Math.min(D.ny - 1, Math.ceil((zb[3] - D.y0) / D.cell));
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+    const v = D.zRaw[j * D.nx + i]; if (v !== v) continue;
+    const x = D.x0 + i * D.cell, y = D.y0 + j * D.cell;
+    if (!z.rings.some(r => C.pointInPoly(x, y, r))) continue;
+    if (!hi || v > hi.z) hi = { x, y, z: v }; if (!lo || v < lo.z) lo = { x, y, z: v };
+  }
+  z._pk = { r: z.rings, d: S.dem, v: { hi, lo } }; return z._pk.v;
+}
+function sheetPeaks() {
+  const D = S.dem; if (D._pk) return D._pk; let hi = null, lo = null;
+  for (let j = 0; j < D.ny; j++) for (let i = 0; i < D.nx; i++) { const v = D.zRaw[j * D.nx + i]; if (v !== v) continue; if (!hi || v > hi.z) hi = { x: D.x0 + i * D.cell, y: D.y0 + j * D.cell, z: v }; if (!lo || v < lo.z) lo = { x: D.x0 + i * D.cell, y: D.y0 + j * D.cell, z: v }; }
+  return D._pk = { hi, lo };
+}
 function drawAnMarker() {
   while (anMarker.children.length) { const o = anMarker.children.pop(); o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); }
-  const A0 = S.an; if (!A0 || !$('#anmark').checked) return; const A = A0.R;
-  const ex = +$('#exag').value, s = (S.diag || 4000) / 300;
-  for (const [p, txt, col] of [[A.hi, `▲ 최고 ${A.hi?.z.toFixed(1)}m`, '#ffd54f'], [A.lo, `▼ 최저 ${A.lo?.z.toFixed(1)}m`, '#80deea']]) {
+  if (!S.dem) return;
+  const ex = +$('#exag').value, s = (S.diag || 4000) / 300, list = [];
+  if (S.show.pkAll) { const P = sheetPeaks(); list.push([P.hi, `▲ 도엽 최고 ${P.hi?.z.toFixed(1)}m`, '#ffd54f'], [P.lo, `▼ 도엽 최저 ${P.lo?.z.toFixed(1)}m`, '#80deea']); }
+  if (S.show.pkZone) for (const z of S.zones) {
+    if (z.on === false || !z.rings?.length) continue;
+    const P = zonePeaks(z), nm = z.role !== '기타' ? z.role : z.name.replace(/\.[^.]+$/, '').slice(0, 10);
+    list.push([P.hi, `▲ ${nm} 최고 ${P.hi?.z.toFixed(1)}m`, z.color], [P.lo, `▼ ${nm} 최저 ${P.lo?.z.toFixed(1)}m`, z.color]);
+  }
+  for (const [p, txt, col] of list) {
     if (!p) continue;
     const x = p.x - S.o[0], y = p.y - S.o[1], z0 = p.z * ex;
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(s * 0.1, s * 0.1, s * 4, 8), new THREE.MeshBasicMaterial({ color: col, depthTest: false }));
@@ -1388,8 +1487,32 @@ function drawAnMarker() {
     const sp = labelSprite(txt, col); sp.position.set(x, y, z0 + s * 4.2); anMarker.add(sp);
   }
 }
+// 화면 오른쪽 위 '표시' 패널
+function renderShow() {
+  if (!S.built) { $('#layers').hidden = true; return; }
+  $('#layers').hidden = false;
+  const zs = S.zones.map((z, i) => z.rings?.length ? `<label class="chk"><input type="checkbox" data-z="${i}" ${z.on !== false ? 'checked' : ''}><i class="sw" style="border-color:${z.color}"></i>${esc(z.role !== '기타' ? z.role + ' 구역계' : z.name)}</label>` : '').join('');
+  $('#lybody').innerHTML = (zs ? `<span class="hint">구역계</span>${zs}` : '') +
+    (S.diff ? `<label class="chk"><input type="checkbox" data-s="diff" ${S.show.diff ? 'checked' : ''}>편입·제척 색칠</label>` : '') +
+    (S.zones.length ? `<label class="chk"><input type="checkbox" data-s="wall" ${$('#wall').checked ? 'checked' : ''}>반투명 벽</label>` : '') +
+    `<span class="hint" style="margin-top:4px">최고·최저점</span>` +
+    (S.zones.some(z => z.rings?.length) ? `<label class="chk"><input type="checkbox" data-s="pkZone" ${S.show.pkZone ? 'checked' : ''}>구역계 안</label>` : '') +
+    `<label class="chk"><input type="checkbox" data-s="pkAll" ${S.show.pkAll ? 'checked' : ''}>도엽 전체</label>` +
+    `<span class="hint" style="margin-top:4px">기타</span><label class="chk"><input type="checkbox" data-s="bld" ${$('#o-bld').checked ? 'checked' : ''}>건물</label><label class="chk"><input type="checkbox" data-s="cont" ${$('#o-cont').checked ? 'checked' : ''}>등고선</label>`;
+}
+if (innerWidth < 760) { $('#lybody').hidden = true; $('#lyhead span').textContent = '▾'; }
+$('#lyhead').onclick = () => { const b = $('#lybody'), h = !b.hidden; b.hidden = h; $('#lyhead span').textContent = h ? '▾' : '▴'; };
+$('#lybody').addEventListener('change', ev => {
+  const t = ev.target, zi = t.dataset.z, k = t.dataset.s;
+  if (zi != null) { S.zones[+zi].on = t.checked; renderZones(); drawTexture(); buildWalls(); drawAnMarker(); return; }
+  if (k === 'wall') { $('#wall').checked = t.checked; buildWalls(); }
+  else if (k === 'bld') { $('#o-bld').checked = t.checked; $('#o-bld').onchange(); }
+  else if (k === 'cont') { $('#o-cont').checked = t.checked; drawTexture(); }
+  else if (k === 'diff') { S.show.diff = t.checked; drawTexture(); }
+  else { S.show[k] = t.checked; drawAnMarker(); }
+});
 function anFiles(R, dir, sheet, files) {
-  const A = S.an, prj = C.prjWKT(S.epsg), P = dir ? dir + '/' : '';
+  const A = S.an, P = dir ? dir + '/' : '';
   const layer = (pre, G, L, B, ar, unit) => {
     const geoms = [], rows = [];
     L.forEach((l, k) => { if (!ar[k] || !G[k]?.length) return; geoms.push(G[k]); rows.push({ GRADE: k + 1, LABEL: l, LOW: k ? B[k - 1] : null, HIGH: k < B.length ? B[k] : null, UNIT: unit, AREA_M2: ar[k], RATIO: ar[k] / R.totA * 100, CELL_M: A.c, SCOPE: R.label }); });
@@ -1399,12 +1522,12 @@ function anFiles(R, dir, sheet, files) {
   layer(`SLOPE_${sheet}`, R.geomS, A.slL, A.slB, R.areaS, 'deg');
   const pts = [[R.hi, '최고점'], [R.lo, '최저점']].filter(q => q[0]);
   Object.assign(files, Object.fromEntries(Object.entries(shpFiles(`PEAK_${sheet}`, 1, pts.map(q => [q[0].x, q[0].y]), [{ name: 'TYPE', type: 'C', len: 20 }, { name: 'ELEV', type: 'N', len: 10, dec: 2 }, { name: 'X', type: 'N', len: 14, dec: 3 }, { name: 'Y', type: 'N', len: 14, dec: 3 }, { name: 'SCOPE', type: 'C', len: 60 }],
-    pts.map(([p, t]) => ({ TYPE: t, ELEV: p.z, X: p.x, Y: p.y, SCOPE: R.label })))).map(([k, v]) => [P + k, v])));
+    pts.map(([p, t]) => { const [x, y] = XY(p.x, p.y); return { TYPE: t, ELEV: p.z, X: x, Y: y, SCOPE: R.label }; }))).map(([k, v]) => [P + k, v])));
   const rows = [['범위', R.label], ['분석 셀(m)', A.c], ['면적 계산', R.exact ? '구역계 선으로 잘라 계산' : '격자 칸 합계'], R.zoneA ? ['구역계 면적(㎡)', R.zoneA.toFixed(2)] : null, R.zoneA ? ['지형자료 안 면적(㎡)', R.totA.toFixed(2), `구역계의 ${(R.totA / R.zoneA * 100).toFixed(1)}%`] : null, [],
     ['구분', '등급', '구간', '면적(㎡)', '비율(%)'], ...A.elL.map((l, k) => ['표고', k + 1, l, R.areaE[k].toFixed(2), (R.areaE[k] / R.totA * 100).toFixed(2)]), ['표고', '', '합계', R.totA.toFixed(2), '100.00'],
     ...A.slL.map((l, k) => ['경사', k + 1, l, R.areaS[k].toFixed(2), (R.areaS[k] / R.totA * 100).toFixed(2)]), ['경사', '', '합계', R.totA.toFixed(2), '100.00'],
-    [], ['항목', '값', 'X', 'Y'], ...pts.map(([p, t]) => [t + '(m)', p.z.toFixed(2), p.x.toFixed(3), p.y.toFixed(3)]), ['표고차(m)', R.hi && R.lo ? (R.hi.z - R.lo.z).toFixed(2) : ''], ['평균 표고(m)', R.meanZ.toFixed(2)], ['평균 경사(°)', R.meanS.toFixed(2)],
-    ['좌표계', 'EPSG:' + S.epsg + ' ' + (C.PROJ_NAME[S.epsg] || '')]].filter(Boolean);
+    [], ['항목', '값', 'X', 'Y'], ...pts.map(([p, t]) => { const [x, y] = XY(p.x, p.y); return [t + '(m)', p.z.toFixed(2), x.toFixed(3), y.toFixed(3)]; }), ['표고차(m)', R.hi && R.lo ? (R.hi.z - R.lo.z).toFixed(2) : ''], ['평균 표고(m)', R.meanZ.toFixed(2)], ['평균 경사(°)', R.meanS.toFixed(2)],
+    ['좌표계', 'EPSG:' + outCRS() + ' ' + (C.PROJ_NAME[outCRS()] || '')]].filter(Boolean);
   files[`${P}TABLE_${sheet}.csv`] = csvU8(rows);
 }
 function buildAnZip(scope) {
@@ -1426,7 +1549,6 @@ $('#slstd2').onclick = () => { $('#slbrk').value = '15,20,25,30'; };
 $('#ancell').addEventListener('input', anCount);
 $('#anarea').addEventListener('focus', anAreaOpts);
 $('#anarea').addEventListener('mousedown', anAreaOpts);
-$('#anmark').addEventListener('change', drawAnMarker);
 $('#exag').addEventListener('change', drawAnMarker);
 $('#anel').onclick = () => { $('#base').value = 'elev'; drawTexture(); };
 $('#ansl').onclick = () => { $('#base').value = 'slope'; drawTexture(); };
@@ -1441,21 +1563,31 @@ function initAnalysis() {
 // ---------- 분석 자료 내보내기 (단면·조망) ----------
 const csvU8 = rows => strToU8('﻿' + rows.map(r => r.map(v => v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v).join(',')).join('\r\n'));
 const sheetId = () => S.topo.map(t => t.sheet?.id).filter(Boolean).join('-') || 'model';
+// SHP·CSV를 내보낼 좌표계 (내보내기 탭에서 고름). 작업 좌표계와 다르면 좌표를 바꿔서 씀
+const outCRS = () => +$('#shpcrs').value || S.epsg;
+let _xt = null;
+function XT(p) {
+  const o = outCRS(); if (o === S.epsg) return p;
+  if (!_xt || _xt.k !== S.epsg + '>' + o) _xt = { k: S.epsg + '>' + o, t: proj4(C.PROJ[S.epsg], C.PROJ[o]) };
+  return _xt.t.forward([p[0], p[1]]);
+}
+const XY = (x, y) => XT([x, y]);
 function shpFiles(pre, type, geoms, fields, rows) {
-  const { shp, shx } = C.writeShp(type, geoms);
-  return { [`${pre}.shp`]: shp, [`${pre}.shx`]: shx, [`${pre}.dbf`]: C.writeDbf(fields, rows), [`${pre}.prj`]: strToU8(C.prjWKT(S.epsg)), [`${pre}.cpg`]: strToU8('UTF-8') };
+  const g = type === 1 ? geoms.map(XT) : geoms.map(rs => rs.map(r => r.map(XT)));
+  const { shp, shx } = C.writeShp(type, g);
+  return { [`${pre}.shp`]: shp, [`${pre}.shx`]: shx, [`${pre}.dbf`]: C.writeDbf(fields, rows), [`${pre}.prj`]: strToU8(C.prjWKT(outCRS())), [`${pre}.cpg`]: strToU8('UTF-8') };
 }
 function secZip() {
   const D = S.secData, { a, b, L } = D, sid = sheetId(), f = {};
   const at = d => [a.x + (b.x - a.x) * d / L, a.y + (b.y - a.y) * d / L];
   Object.assign(f, shpFiles(`SECTION_LINE_${sid}`, 3, [[[[a.x, a.y], [b.x, b.y]]]], [{ name: 'NAME', type: 'C', len: 20 }, { name: 'LENGTH_M', type: 'N', len: 12, dec: 2 }, { name: 'X1', type: 'N', len: 14, dec: 3 }, { name: 'Y1', type: 'N', len: 14, dec: 3 }, { name: 'X2', type: 'N', len: 14, dec: 3 }, { name: 'Y2', type: 'N', len: 14, dec: 3 }],
-    [{ NAME: 'A-A\'', LENGTH_M: L, X1: a.x, Y1: a.y, X2: b.x, Y2: b.y }]));
+    (() => { const [x1, y1] = XY(a.x, a.y), [x2, y2] = XY(b.x, b.y); return [{ NAME: 'A-A\'', LENGTH_M: L, X1: x1, Y1: y1, X2: x2, Y2: y2 }]; })()));
   const pts = D.prof.filter(p => p[1] === p[1]);
   Object.assign(f, shpFiles(`SECTION_PROFILE_${sid}`, 1, pts.map(p => at(p[0])), [{ name: 'DIST_M', type: 'N', len: 12, dec: 2 }, { name: 'ELEV_M', type: 'N', len: 10, dec: 2 }], pts.map(p => ({ DIST_M: p[0], ELEV_M: p[1] }))));
-  const rows = [['구분', '거리(m)', 'X', 'Y', '표고(m)', '비고'], ...pts.map(p => { const [x, y] = at(p[0]); return ['지형', p[0].toFixed(2), x.toFixed(3), y.toFixed(3), p[1].toFixed(2), '']; }),
+  const rows = [['구분', '거리(m)', 'X', 'Y', '표고(m)', '비고'], ...pts.map(p => { const [x, y] = XT(at(p[0])); return ['지형', p[0].toFixed(2), x.toFixed(3), y.toFixed(3), p[1].toFixed(2), '']; }),
     [], ['구분', '시작 거리(m)', '끝 거리(m)', '바닥 표고(m)', '지붕 표고(m)', '높이(m)'], ...D.blds.map(q => ['건물', q.d0.toFixed(2), q.d1.toFixed(2), q.zb.toFixed(2), q.zt.toFixed(2), (q.zt - q.zb).toFixed(2)]),
-    [], ['구분', '거리(m)', 'X', 'Y', '표고(m)', '이름'], ...D.marks.map(m => { const [x, y] = at(m.d), z = C.sampleDEM(S.dem, x, y); return ['교차', m.d.toFixed(2), x.toFixed(3), y.toFixed(3), z === z ? z.toFixed(2) : '', m.label]; }),
-    [], ['단면 길이(m)', L.toFixed(2)], ['좌표계', 'EPSG:' + S.epsg + ' ' + (C.PROJ_NAME[S.epsg] || '')]];
+    [], ['구분', '거리(m)', 'X', 'Y', '표고(m)', '이름'], ...D.marks.map(m => { const q = at(m.d), z = C.sampleDEM(S.dem, q[0], q[1]), [x, y] = XT(q); return ['교차', m.d.toFixed(2), x.toFixed(3), y.toFixed(3), z === z ? z.toFixed(2) : '', m.label]; }),
+    [], ['단면 길이(m)', L.toFixed(2)], ['좌표계', 'EPSG:' + outCRS() + ' ' + (C.PROJ_NAME[outCRS()] || '')]];
   f[`SECTION_${sid}.csv`] = csvU8(rows);
   const c = document.createElement('canvas'); c.width = 2400; c.height = 800; drawSection(c, D, +$('#secvex').value || 0, 2);
   f[`SECTION_${sid}.png`] = (() => { const u = c.toDataURL('image/png'), s = atob(u.slice(u.indexOf(',') + 1)), arr = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) arr[i] = s.charCodeAt(i); return arr; })();
@@ -1469,7 +1601,7 @@ function vpZip() {
   for (let k = 0; k <= 32; k++) { const t = (az - fov / 2 + fov * k / 32) * Math.PI / 180; fan.push([vp.x + Math.sin(t) * R, vp.y + Math.cos(t) * R]); }
   fan.push([vp.x, vp.y]);
   Object.assign(f, shpFiles(`VIEW_SECTOR_${sid}`, 5, [[fan]], [{ name: 'AZIMUTH', type: 'N', len: 6 }, { name: 'FOV', type: 'N', len: 6 }, { name: 'RADIUS_M', type: 'N', len: 10 }], [{ AZIMUTH: az, FOV: fov, RADIUS_M: R }]));
-  const rows = [['항목', '값'], ['X', vp.x.toFixed(3)], ['Y', vp.y.toFixed(3)], ['지반고(m)', vp.z.toFixed(2)], ['눈높이(m)', h], ['방위(°)', az], ['상하각(°)', $('#vptilt').value], ['화각(°)', fov]];
+  const vq = XY(vp.x, vp.y), rows = [['항목', '값'], ['X', vq[0].toFixed(3)], ['Y', vq[1].toFixed(3)], ['지반고(m)', vp.z.toFixed(2)], ['눈높이(m)', h], ['방위(°)', az], ['상하각(°)', $('#vptilt').value], ['화각(°)', fov]];
   const G = S.vsG;
   if (G) {
     const D = S.dem, cls = new Int16Array(G.out.length); for (let k = 0; k < cls.length; k++) cls[k] = G.out[k] - 1;
@@ -1482,7 +1614,7 @@ function vpZip() {
     Object.assign(f, shpFiles(`VIEWSHED_${sid}`, 5, geoms, [{ name: 'VISIBLE', type: 'N', len: 2 }, { name: 'LABEL', type: 'C', len: 20 }, { name: 'AREA_M2', type: 'N', len: 16, dec: 2 }, { name: 'RATIO', type: 'N', len: 8, dec: 2 }], recs));
     rows.push(['가시권 반경(m)', G.R], ['분석 범위', G.sector ? '화각 안' : '360°'], ['보이는 면적(㎡)', (G.vis * ca).toFixed(2)], ['안 보이는 면적(㎡)', ((G.all - G.vis) * ca).toFixed(2)], ['보이는 비율(%)', (G.vis / G.all * 100).toFixed(2)], ['격자(m)', D.cell.toFixed(2)]);
   } else rows.push(['가시권', '분석하지 않음 (가시권 표시를 켜면 함께 저장됩니다)']);
-  rows.push(['좌표계', 'EPSG:' + S.epsg + ' ' + (C.PROJ_NAME[S.epsg] || '')]);
+  rows.push(['좌표계', 'EPSG:' + outCRS() + ' ' + (C.PROJ_NAME[outCRS()] || '')]);
   f[`VIEWPOINT_${sid}.csv`] = csvU8(rows);
   return zipSync(f, { level: 6 });
 }
@@ -1490,16 +1622,12 @@ const zipSave = (name, fn) => { try { saveFile(name, new Blob([fn()], { type: 'a
 $('#secdata').onclick = () => { if (S.secData) zipSave(`${baseName()}_단면자료_${stamp()}.zip`, secZip); };
 $('#vpdata').onclick = () => { if (S.vp) zipSave(`${baseName()}_조망점자료_${stamp()}.zip`, vpZip); };
 $('#e-secpng').onclick = () => $('#secsave').onclick();
-$('#e-secdata').onclick = () => $('#secdata').onclick();
-$('#e-vppng').onclick = () => $('#vpshot').onclick();
-$('#e-vpdata').onclick = () => $('#vpdata').onclick();
-$('#e-anshp').onclick = () => $('#anshp').onclick();
-$('#e-anshpz').onclick = () => $('#anshpz').onclick();
 setInterval(() => {
-  const sec = !!S.secData, vp = !!S.vp, an = !!S.an;
-  $('#secdata').disabled = !sec; $('#e-secpng').disabled = !sec; $('#e-secdata').disabled = !sec;
-  $('#vpdata').disabled = !vp; $('#e-vppng').disabled = !vp; $('#e-vpdata').disabled = !vp; $('#e-anshp').disabled = !an; $('#e-anshpz').disabled = !an || !S.zones.some(q => q.rings?.length); $('#anshpz').disabled = $('#e-anshpz').disabled;
-  $('#e-hint').textContent = [!sec && '단면: 5. 분석에서 단면을 그리면 켜집니다', !vp && '조망점: 조망점을 찍으면 켜집니다'].filter(Boolean).join(' · ');
+  const sec = !!S.secData, vp = !!S.vp, an = !!S.an, zn = S.zones.some(q => q.rings?.length);
+  $('#secdata').disabled = !sec; $('#e-secpng').disabled = !sec;
+  $('#vpdata').disabled = !vp; $('#vpshot').disabled = !vp;
+  $('#anshp').disabled = !an; $('#anshpz').disabled = !an || !zn;
+  $('#e-hint').textContent = S.built ? [!an && '표고·경사: 분석 탭에서 [분석 적용]', !sec && '단면도: 분석 탭에서 단면을 그리면 켜짐', !vp && '조망점: 분석 탭에서 조망점을 찍으면 켜짐'].filter(Boolean).join(' · ') : '먼저 모델 탭에서 3D를 만드세요.';
 }, 500);
 
 // ---------- 저장 ----------
@@ -1529,9 +1657,9 @@ async function saveFile(name, data) {
 }
 function msg(t) { $('#xmsg').textContent = t; busy(t); setTimeout(() => busy(), 3500); }
 const stamp = () => { const d = new Date(); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`; };
-const baseName = () => '지형3D_' + (S.topo.map(t => t.sheet?.id).filter(Boolean).join('-') || 'model');
+const baseName = () => '수치지형도3D_' + (S.topo.map(t => t.sheet?.id).filter(Boolean).join('-') || 'model');
 function infoText(extra = '') {
-  return [`수치지형도 3D 스튜디오 내보내기 (${new Date().toLocaleString('ko-KR')})`, `좌표계: EPSG:${S.epsg} ${C.PROJ_NAME[S.epsg]}`,
+  return [`수치지형도 3D 모델링 내보내기 (${new Date().toLocaleString('ko-KR')})`, `좌표계: EPSG:${S.epsg} ${C.PROJ_NAME[S.epsg]}`,
     `로컬 원점(0,0): X ${S.o[0]}, Y ${S.o[1]}  → 실제 좌표 = 모델 좌표 + 원점`, `수직 과장: ${$('#exag').value}배 (높이 값에 곱해짐)`,
     `도엽: ${S.topo.map(t => t.name).join(', ')}`, S.zones.length ? `구역계: ${S.zones.map(z => z.name + '(' + z.role + ', 원본 EPSG:' + z.src + ')').join(', ')}` : '',
     S.diff ? `기정 ${Math.round(S.diff.aG)}㎡ / 변경 ${Math.round(S.diff.aB)}㎡ / 편입 ${Math.round(S.diff.aInc)}㎡ / 제척 ${Math.round(S.diff.aExc)}㎡` : '', extra,
@@ -1578,7 +1706,7 @@ $('#xglb').onclick = async () => {
 $('#xobj').onclick = async () => {
   busy('OBJ 만드는 중…'); await tick();
   try { await withTerrainLOD('obj', async () => {
-    const parts = ['# 수치지형도 3D 스튜디오\nmtllib model.mtl\n'], mtl = [];
+    const parts = ['# 수치지형도 3D 모델링\nmtllib model.mtl\n'], mtl = [];
     let vo = 1, to = 1;
     for (const m of exportMeshes()) {
       const g = m.geometry, P = g.attributes.position.array, UV = g.attributes.uv?.array, I = g.index?.array;
@@ -1662,7 +1790,7 @@ $('#xdae').onclick = async () => {
         `<vertices id="${gid}-v"><input semantic="POSITION" source="#${gid}-p"/></vertices><triangles material="m" count="${n / 3}"><input semantic="VERTEX" source="#${gid}-v" offset="0"/>${UV ? `<input semantic="TEXCOORD" source="#${gid}-t" offset="1" set="0"/>` : ''}<p>${idx.join(' ')}</p></triangles></mesh></geometry>`);
       nodes.push(`<node id="n${mi}" name="${xe(m.name)}"><instance_geometry url="#${gid}"><bind_material><technique_common><instance_material symbol="m" target="#${mid}">${UV ? '<bind_vertex_input semantic="UV0" input_semantic="TEXCOORD" input_set="0"/>' : ''}</instance_material></technique_common></bind_material></instance_geometry></node>`);
     });
-    const dae = `<?xml version="1.0" encoding="utf-8"?>\n<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1"><asset><contributor><authoring_tool>수치지형도 3D 스튜디오</authoring_tool></contributor><unit name="meter" meter="1"/><up_axis>Z_UP</up_axis></asset><library_images><image id="terrainImg"><init_from>terrain.jpg</init_from></image></library_images><library_effects>${fx.join('')}</library_effects><library_materials>${mat.join('')}</library_materials><library_geometries>${geo.join('')}</library_geometries><library_visual_scenes><visual_scene id="scene">${nodes.join('')}</visual_scene></library_visual_scenes><scene><instance_visual_scene url="#scene"/></scene></COLLADA>`;
+    const dae = `<?xml version="1.0" encoding="utf-8"?>\n<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1"><asset><contributor><authoring_tool>수치지형도 3D 모델링</authoring_tool></contributor><unit name="meter" meter="1"/><up_axis>Z_UP</up_axis></asset><library_images><image id="terrainImg"><init_from>terrain.jpg</init_from></image></library_images><library_effects>${fx.join('')}</library_effects><library_materials>${mat.join('')}</library_materials><library_geometries>${geo.join('')}</library_geometries><library_visual_scenes><visual_scene id="scene">${nodes.join('')}</visual_scene></library_visual_scenes><scene><instance_visual_scene url="#scene"/></scene></COLLADA>`;
     const tex = new Uint8Array(await (await new Promise(r => S.tex.toBlob(r, 'image/jpeg', 0.92))).arrayBuffer());
     const z = zipSync({ [`${baseName()}.dae`]: strToU8(dae), 'terrain.jpg': tex, 'info.txt': strToU8(infoText('DAE: 스케치업에서 파일 > 가져오기 > COLLADA(*.dae)로 여세요. terrain.jpg를 dae와 같은 폴더에 두어야 지형 이미지가 보입니다.')) }, { level: 6 });
     busy(); await saveFile(`${baseName()}_sketchup_${stamp()}.zip`, new Blob([z]));

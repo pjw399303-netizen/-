@@ -72,6 +72,7 @@ export function sheetInfo(name) {
   const left = lon0 + bc * 0.25 + sc * 0.025;
   return { id: s, epsg: zoneEPSG(lonD), lat: [top - 0.025, top], lon: [left, left + 0.025] };
 }
+export const BESSEL_OF = { 5185: 5173, 5186: 5174, 5187: 5176, 5188: 5177 };
 function zoneEPSG(d) { return d <= 6 ? 5185 : d === 7 ? 5186 : d === 8 ? 5187 : 5188; }
 
 export const CAT = {
@@ -123,9 +124,10 @@ export const USE_CAT = [
   ['기타', /./, '#616161']
 ];
 // 건축물 용도코드(5자리) → 분류
-const CODE_CAT = { '01': '주거', '02': '주거', '03': '근린생활', '04': '근린생활', '05': '문화집회', '06': '문화집회', '07': '판매', '08': '기타', '09': '교육복지', '10': '교육복지', '11': '교육복지', '12': '교육복지', '13': '문화집회', '14': '업무', '15': '숙박', '16': '숙박', '17': '공업', '18': '공업', '19': '공업', '20': '공업', '21': '농업', '22': '공업', '27': '문화집회' };
+const CODE_CAT = { '01': '주거', '02': '주거', '03': '근린생활', '04': '근린생활', '05': '문화집회', '06': '문화집회', '07': '판매', '08': '기타', '09': '교육복지', '10': '교육복지', '11': '교육복지', '12': '교육복지', '13': '문화집회', '14': '업무', '15': '숙박', '16': '숙박', '17': '공업', '18': '공업', '19': '공업', '20': '공업', '21': '농업', '22': '공업', '23': '기타', '24': '기타', '25': '업무', '26': '공업', '27': '기타', '28': '문화집회', '29': '기타' };
 export function useCategory(s) {
-  s = String(s || '').trim();
+  s = String(s ?? '').trim();
+  if (/^\d{3,4}(\.0+)?$/.test(s)) s = String(parseInt(s, 10)).padStart(5, '0');   // 01000 → 1000 으로 앞자리 0이 빠진 경우
   const m = s.match(/^(\d{2})\d{3}$/);
   if (m) { const n = CODE_CAT[m[1]] || '기타'; const e = USE_CAT.find(u => u[0] === n); return { name: n, color: e ? e[2] : '#616161' }; }
   for (const [n, re, col] of USE_CAT) if (re.test(s)) return { name: n, color: col };
@@ -185,7 +187,7 @@ export function buildDEM(ents, cats, Delaunator, opt = {}) {
   const d = new Delaunator(coords);
   const cell = opt.cell || Math.max(2, Math.sqrt((maxx - minx) * (maxy - miny) / 1.2e6));
   const nx = Math.ceil((maxx - minx) / cell) + 1, ny = Math.ceil((maxy - miny) / cell) + 1;
-  const z = new Float32Array(nx * ny).fill(NaN);
+  const z = new Float32Array(nx * ny).fill(NaN), flat = new Uint8Array(nx * ny);
   const T = d.triangles;
   for (let t = 0; t < T.length; t += 3) {
     const a = T[t], b = T[t + 1], c = T[t + 2];
@@ -193,6 +195,7 @@ export function buildDEM(ents, cats, Delaunator, opt = {}) {
     if (Math.hypot(ax - bx, ay - by) > maxEdge || Math.hypot(bx - cx, by - cy) > maxEdge || Math.hypot(cx - ax, cy - ay) > maxEdge) continue;
     const det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
     if (Math.abs(det) < 1e-9) continue;
+    const isFlat = Z[a] === Z[b] && Z[b] === Z[c];
     const i0 = Math.max(0, Math.floor((Math.min(ax, bx, cx) - minx) / cell)), i1 = Math.min(nx - 1, Math.ceil((Math.max(ax, bx, cx) - minx) / cell));
     const j0 = Math.max(0, Math.floor((Math.min(ay, by, cy) - miny) / cell)), j1 = Math.min(ny - 1, Math.ceil((Math.max(ay, by, cy) - miny) / cell));
     for (let j = j0; j <= j1; j++) {
@@ -202,13 +205,57 @@ export function buildDEM(ents, cats, Delaunator, opt = {}) {
         const l1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / det;
         const l2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / det;
         const l3 = 1 - l1 - l2;
-        if (l1 >= -1e-6 && l2 >= -1e-6 && l3 >= -1e-6) z[j * nx + i] = l1 * Z[a] + l2 * Z[b] + l3 * Z[c];
+        if (l1 >= -1e-6 && l2 >= -1e-6 && l3 >= -1e-6) { const k = j * nx + i; if (z[k] !== z[k] || (flat[k] && !isFlat)) { z[k] = l1 * Z[a] + l2 * Z[b] + l3 * Z[c]; flat[k] = isFlat ? 1 : 0; } }
+      }
+    }
+  }
+  // 계단(층) 없애기: 같은 등고선 점끼리 만든 평평한 삼각형 자리를 위·아래 등고선 사이로 부드럽게 다시 채움
+  if (opt.smooth !== false) {
+    const known = new Uint8Array(nx * ny);
+    for (let k = 0; k < z.length; k++) known[k] = z[k] === z[k] && !flat[k] ? 1 : 0;
+    for (let k = 0; k < X.length; k++) { const i = Math.round((X[k] - minx) / cell), j = Math.round((Y[k] - miny) / cell); if (i >= 0 && j >= 0 && i < nx && j < ny) { const q = j * nx + i; if (z[q] === z[q]) { z[q] = Z[k]; known[q] = 1; } } }
+    fillHarmonic(z, known, nx, ny);
+    // 삼각형 면 자국을 약하게 다듬음 (등고선 자리 값은 유지)
+    var zRaw = new Float32Array(z);   // 최고·최저점은 다듬기 전 값으로
+    const passes = opt.smoothPasses ?? 3;
+    for (let r = 0; r < passes; r++) {
+      const t = new Float32Array(z);
+      for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) {
+        const k = j * nx + i; if (z[k] !== z[k]) continue;
+        let s = 0, n = 0; for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const v = t[k + dj * nx + di]; if (v === v) { const w = (di ? 1 : 2) * (dj ? 1 : 2); s += v * w; n += w; } }
+        z[k] = s / n;
       }
     }
   }
   let zmin = Infinity, zmax = -Infinity;
   for (const v of z) if (v === v) { if (v < zmin) zmin = v; if (v > zmax) zmax = v; }
-  return { x0: minx, y0: miny, nx, ny, cell, z, zmin, zmax, npts: X.length, bbox: [minx, miny, maxx, maxy] };
+  return { x0: minx, y0: miny, nx, ny, cell, z, zRaw: typeof zRaw !== 'undefined' ? zRaw : z, zmin, zmax, npts: X.length, bbox: [minx, miny, maxx, maxy] };
+}
+
+// known이 아닌 칸(값 있는 칸 중)을 주변 값으로 매끄럽게 채움. 굵은 격자부터 풀어 내려옴
+export function fillHarmonic(z, known, nx, ny) {
+  let need = 0; for (let k = 0; k < z.length; k++) if (z[k] === z[k] && !known[k]) need++;
+  if (!need) return;
+  if (nx > 48 && ny > 48) {
+    const cx = Math.ceil(nx / 2), cy = Math.ceil(ny / 2), cz = new Float32Array(cx * cy).fill(NaN), ck = new Uint8Array(cx * cy);
+    for (let j = 0; j < cy; j++) for (let i = 0; i < cx; i++) {
+      let s = 0, n = 0, sk = 0, nk = 0;
+      for (let dj = 0; dj < 2; dj++) for (let di = 0; di < 2; di++) { const ii = 2 * i + di, jj = 2 * j + dj; if (ii >= nx || jj >= ny) continue; const k = jj * nx + ii, v = z[k]; if (v !== v) continue; s += v; n++; if (known[k]) { sk += v; nk++; } }
+      const q = j * cx + i; if (nk) { cz[q] = sk / nk; ck[q] = 1; } else if (n) cz[q] = s / n;
+    }
+    fillHarmonic(cz, ck, cx, cy);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const k = j * nx + i; if (z[k] === z[k] && !known[k]) { const v = cz[(j >> 1) * cx + (i >> 1)]; if (v === v) z[k] = v; } }
+  }
+  const it = nx > 48 && ny > 48 ? 40 : 300;
+  for (let r = 0; r < it; r++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const k = j * nx + i; if (known[k] || z[k] !== z[k]) continue;
+    let s = 0, n = 0;
+    if (i > 0) { const v = z[k - 1]; if (v === v) { s += v; n++; } }
+    if (i < nx - 1) { const v = z[k + 1]; if (v === v) { s += v; n++; } }
+    if (j > 0) { const v = z[k - nx]; if (v === v) { s += v; n++; } }
+    if (j < ny - 1) { const v = z[k + nx]; if (v === v) { s += v; n++; } }
+    if (n) z[k] = s / n;
+  }
 }
 
 export function sampleDEM(D, x, y) {
@@ -269,7 +316,8 @@ export function guessEPSG(bbox, projEPSG, dem) {
   if (cy > 1.2e6) return 5179;
   if (dem) {
     const dy = (dem[1] + dem[3]) / 2 - cy;
-    if (dy > 80000 && dy < 120000) return { 5185: 5173, 5186: 5174, 5187: 5176, 5188: 5177 }[projEPSG] || 5174;
+    if (dy > 80000 && dy < 120000) return { 5185: 5173, 5186: 5174, 5187: 5176, 5188: 5177 }[projEPSG] || projEPSG;   // 자료가 베셀, 작업은 GRS80
+    if (dy < -80000 && dy > -120000) return { 5173: 5185, 5174: 5186, 5176: 5187, 5177: 5188 }[projEPSG] || projEPSG;  // 자료가 GRS80, 작업은 베셀
   }
   return projEPSG;
 }

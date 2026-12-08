@@ -3,279 +3,366 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>수치지형도 3D 스튜디오</title>
+<title>수치지형도 3D 모델링</title>
+<script>try{document.documentElement.dataset.ui=localStorage.getItem('ui')||'light'}catch(e){document.documentElement.dataset.ui='light'}</script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <style>
-/* VOICE: 측량 사무실의 작업 도구 — 차분하고 정확하게
-   IDEA: 지도첩(아틀라스) 한 장: 짙은 바다색 판 위에 지형 모형이 놓인 작업대
-   PICTURE: 오른쪽 전체가 3D 지형 화면 자체
-   COLOUR and TYPE: 딥시 #0a2540 패널, 하늘 #8fd3ff, 흰색, 신호 분홍 #ff5c8a / Pretendard
-   LAYOUT: 왼쪽 작업 패널(아코디언) + 오른쪽 3D 뷰, 600px 이하에선 위아래로 */
-:root{color-scheme:light dark;--sea:#0a2540;--sea2:#11335a;--sea3:#1a4675;--sky:#8fd3ff;--pink:#ff5c8a;--ink:#e9f2fb;--mut:#9db4cc;--bg:light-dark(#e8eef4,#0b1622)}
-:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+/* 수치지형도 3D 모델링 — 테마 3종(밝게·어둡게·지도형)은 body 아래 :root 토큰으로 바뀜 */
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
 html,body{height:100%}
-body{margin:0;background:var(--bg);font:14px/1.5 "Pretendard Variable",Pretendard,system-ui,sans-serif;overflow:hidden}
+body{margin:0;font:14px/1.5 "Pretendard Variable",Pretendard,system-ui,sans-serif;overflow:hidden}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
 <style>
+/* 공통 토큰: 테마마다 값만 바뀜 */
+:root,[data-ui=light]{--panel:#ffffff;--card:#f3f5f2;--line:#dde2dc;--text:#1e2a2b;--mut:#66726e;--acc:#17708f;--on-acc:#ffffff;--acc-soft:rgba(23,112,143,.10);--acc2:#17708f;
+  --view-bg:linear-gradient(#e8ece8,#f4f6f3);--ov-bg:rgba(255,255,255,.94);--ov-fg:#1e2a2b;--ov-line:#dde2dc;--ov-shadow:0 4px 18px rgba(30,42,43,.12);--field:#ffffff;--radius:8px;color-scheme:light}
+[data-ui=dark]{--panel:#16191d;--card:#1f2328;--line:#2c3238;--text:#e7eaee;--mut:#8f99a4;--acc:#e3a73f;--on-acc:#1c1406;--acc-soft:rgba(227,167,63,.14);--acc2:#e3a73f;
+  --view-bg:radial-gradient(120% 90% at 60% 30%,#3a4047,#23272c);--ov-bg:rgba(22,25,29,.9);--ov-fg:#e7eaee;--ov-line:#2c3238;--ov-shadow:0 6px 24px rgba(0,0,0,.35);--field:#121417;color-scheme:dark}
+[data-ui=map]{--panel:rgba(255,255,255,.93);--card:#f2f4f8;--line:#e1e5ee;--text:#1b2233;--mut:#6a7386;--acc:#2f55d4;--on-acc:#ffffff;--acc-soft:rgba(47,85,212,.10);--acc2:#2f55d4;
+  --view-bg:linear-gradient(#e9edf4,#f5f7fb);--ov-bg:rgba(255,255,255,.93);--ov-fg:#1b2233;--ov-line:#e1e5ee;--ov-shadow:0 8px 28px rgba(27,34,51,.16);--field:#ffffff;--radius:10px;color-scheme:light}
+body{background:var(--panel);color:var(--text)}
 #app{display:grid;grid-template-columns:360px 1fr;height:100vh}
-#side{background:var(--sea);color:var(--ink);overflow-y:auto;border-right:1px solid #06182b}
-.brand{padding:18px 18px 12px;border-bottom:1px solid var(--sea2)}
-.brand h1{font-size:19px;line-height:1.2;margin:0 0 4px;font-weight:700;letter-spacing:-.01em}
-.brand p{margin:0;color:var(--mut);font-size:12.5px}
-details{border-bottom:1px solid var(--sea2)}
-summary{cursor:pointer;padding:13px 18px;font-weight:650;font-size:14.5px;list-style:none;display:flex;justify-content:space-between;align-items:center}
+#side{background:var(--panel);color:var(--text);overflow-y:auto;border-right:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;padding:14px 16px 12px}
+.brand svg{flex:none;width:30px;height:30px;color:var(--acc)}
+.brand h1{font-size:16.5px;line-height:1.2;margin:0;font-weight:750;letter-spacing:-.02em;flex:1}
+.sheet{font-size:11.5px;font-variant-numeric:tabular-nums;padding:2px 7px;border:1px solid var(--line);border-radius:4px;color:var(--mut);background:var(--card)}
+.uisw{display:flex;gap:2px;margin:0 16px 10px;padding:3px;background:var(--card);border-radius:9px}
+.uisw button{flex:1;min-height:28px;padding:2px 6px;font-size:12px;border:0;background:transparent;color:var(--mut);border-radius:7px}
+.uisw button[aria-pressed=true]{background:var(--panel);color:var(--text);font-weight:650;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.tabs{display:flex;gap:0;padding:0 8px;position:sticky;top:0;z-index:2;background:var(--panel);border-bottom:1px solid var(--line)}
+.tabs button{flex:1;min-height:42px;background:transparent;border:0;border-radius:0;color:var(--mut);font-weight:650;font-size:14px;box-shadow:inset 0 -2px 0 transparent}
+.tabs button[aria-selected=true]{color:var(--text);box-shadow:inset 0 -2px 0 var(--acc)}
+.tabs button:hover{color:var(--text)}
+details{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;padding:13px 16px;font-weight:700;font-size:14.5px;list-style:none;display:flex;justify-content:space-between;align-items:center}
 summary::-webkit-details-marker{display:none}
-summary::after{content:'＋';color:var(--sky);font-weight:400}
-details[open]>summary::after{content:'－'}
-summary small{color:var(--mut);font-weight:400;margin-left:auto;margin-right:10px;font-size:12px}
-.pane{padding:2px 18px 16px;display:grid;gap:10px}
-.drop{border:1.5px dashed var(--sky);border-radius:10px;padding:18px 12px;text-align:center;color:var(--sky);cursor:pointer;background:rgba(143,211,255,.05)}
-.drop.on{background:rgba(143,211,255,.18)}
-.drop b{display:block;color:#fff;font-size:14px;margin-bottom:3px}
-.hint{color:var(--mut);font-size:12px;line-height:1.5}
+summary::after{content:'';width:7px;height:7px;border-right:1.6px solid var(--mut);border-bottom:1.6px solid var(--mut);transform:rotate(45deg) translate(-2px,-2px);transition:transform .15s}
+details[open]>summary::after{transform:rotate(225deg) translate(-1px,-1px)}
+summary small{color:var(--mut);font-weight:400;margin-left:auto;margin-right:12px;font-size:12px}
+details.adv{border:0;margin-top:2px}
+details.adv>summary{padding:6px 0;font-size:12.5px;font-weight:550;color:var(--mut);justify-content:flex-start;gap:8px}
+details.adv>summary::after{width:5px;height:5px}
+details.adv>.pane{padding:4px 0 2px}
+.pane{padding:2px 16px 16px;display:grid;gap:10px}
+.sh{font-size:13px;margin-top:8px;font-weight:700;color:var(--text)}
+.drop{border:1.5px dashed color-mix(in srgb,var(--acc) 55%,var(--line));border-radius:var(--radius,8px);padding:18px 12px;text-align:center;color:var(--mut);cursor:pointer;background:var(--acc-soft)}
+.drop.on{background:color-mix(in srgb,var(--acc) 22%,transparent)}
+.drop b{display:block;color:var(--text);font-size:14px;margin-bottom:3px}
+.hint{color:var(--mut);font-size:12px;line-height:1.55}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .row>label{flex:1 1 120px;color:var(--mut);font-size:12.5px}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-select,input[type=number],input[type=text],input[type=date]{background:var(--sea2);color:#fff;border:1px solid var(--sea3);border-radius:7px;padding:7px 8px;font:inherit;font-size:13.5px;min-height:36px;width:100%}
+select,input[type=number],input[type=text],input[type=password],input[type=date],input:not([type]){background:var(--field);color:var(--text);border:1px solid var(--line);border-radius:var(--radius,8px);padding:7px 9px;font:inherit;font-size:13.5px;min-height:36px;width:100%}
+select:hover,input:hover{border-color:color-mix(in srgb,var(--acc) 40%,var(--line))}
 input[type=color]{width:34px;height:30px;border:0;padding:0;background:none;cursor:pointer}
-input[type=range]{width:100%;accent-color:var(--sky)}
-button{font:inherit;border-radius:8px;border:1px solid var(--sea3);background:var(--sea2);color:#fff;padding:9px 12px;cursor:pointer;min-height:40px;font-size:13.5px}
-button:hover{border-color:var(--sky)}
-button.pri{background:var(--sky);color:var(--sea);border-color:var(--sky);font-weight:700}
-button.pk{background:var(--pink);border-color:var(--pink);color:#fff;font-weight:650}
-button:disabled{opacity:.45;cursor:not-allowed}
-:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
+input[type=range]{width:100%;accent-color:var(--acc)}
+button{font:inherit;border-radius:var(--radius,8px);border:1px solid var(--line);background:var(--card);color:var(--text);padding:9px 12px;cursor:pointer;min-height:40px;font-size:13.5px;font-weight:550}
+button:hover{border-color:color-mix(in srgb,var(--acc) 55%,var(--line))}
+button.pri,button.pk{background:var(--acc);color:var(--on-acc);border-color:var(--acc);font-weight:700}
+button.pri:hover,button.pk:hover{filter:brightness(1.06)}
+button:disabled{opacity:.42;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .files{display:grid;gap:5px}
-.file{display:flex;gap:8px;align-items:center;font-size:12.5px;background:var(--sea2);border-radius:7px;padding:6px 8px}
+.file{display:flex;gap:8px;align-items:center;font-size:12.5px;background:var(--card);border-radius:var(--radius,8px);padding:6px 8px}
 .file span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tag{font-size:11px;padding:2px 7px;border-radius:20px;background:var(--sea3);color:var(--sky);white-space:nowrap}
-.tag.pk{background:rgba(255,92,138,.2);color:#ffb3c8}
+.tag{font-size:11px;padding:2px 7px;border-radius:20px;background:var(--acc-soft);color:var(--acc);white-space:nowrap;font-weight:600}
+.tag.pk{background:rgba(220,38,38,.12);color:#d23b3b}
 .x{background:none;border:0;color:var(--mut);min-height:auto;padding:0 2px;cursor:pointer}
 .ltab{width:100%;border-collapse:collapse;font-size:12px}
-.ltab td{padding:4px 3px;border-bottom:1px solid var(--sea2);vertical-align:middle}
+.ltab td{padding:4px 3px;border-bottom:1px solid var(--line);vertical-align:middle}
 .ltab input[type=text]{min-height:28px;padding:3px 6px;font-size:12px}
 .ltab input[type=number]{min-height:28px;padding:3px 4px;width:48px;font-size:12px}
 .ltab select{min-height:28px;padding:2px 4px;font-size:12px}
 .code{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--mut)}
-.uselg{display:grid;gap:4px;background:#0d2c4c;border-radius:10px;padding:10px}
+.uselg{display:grid;gap:3px;background:var(--card);border-radius:var(--radius,8px);padding:10px}
 .ulh{font-size:12.5px;color:var(--mut)}
-.ulreset{background:transparent;border:1px solid rgba(143,211,255,.45);color:var(--sky);border-radius:8px;min-height:36px;font-weight:600}
-.uli{display:grid;grid-template-columns:18px 1fr auto;gap:10px;align-items:center;text-align:left;background:transparent;border:1px solid transparent;border-radius:8px;min-height:36px;padding:6px 8px;font-size:13.5px}
-.uli i{width:14px;height:14px;border-radius:50%;display:block}
+.ulreset{background:transparent;border:1px solid color-mix(in srgb,var(--acc) 45%,transparent);color:var(--acc);min-height:34px;font-weight:650}
+.uli{display:grid;grid-template-columns:18px 1fr auto;gap:10px;align-items:center;text-align:left;background:transparent;border:1px solid transparent;min-height:34px;padding:5px 8px;font-size:13.5px}
+.uli i{width:13px;height:13px;border-radius:50%;display:block}
 .uli b{color:var(--mut);font-weight:500;font-variant-numeric:tabular-nums}
-.uli.on{background:rgba(143,211,255,.14);border-color:rgba(143,211,255,.5)}
+.uli.on{background:var(--acc-soft);border-color:color-mix(in srgb,var(--acc) 45%,transparent)}
 .uli.dim{opacity:.45}
 .legend{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;font-size:12.5px}
-.antab{width:100%;border-collapse:collapse;font-size:12px;margin:4px 0 8px}.antab td,.antab th{padding:3px 4px;border-bottom:1px solid rgba(255,255,255,.08);text-align:right}.antab td:first-child,.antab th:first-child{text-align:left}.antab i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:5px;vertical-align:-1px}.peak{font-size:12.5px;line-height:1.6;margin:4px 0}
-.legend i{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:6px;border:1px solid rgba(255,255,255,.25)}
-.zone{background:var(--sea2);border-radius:9px;padding:9px;display:grid;gap:7px}
+.legend i{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:6px;border:1px solid rgba(127,127,127,.3)}
+.antab{width:100%;border-collapse:collapse;font-size:12px;margin:4px 0 8px;font-variant-numeric:tabular-nums}.antab td,.antab th{padding:4px;border-bottom:1px solid var(--line);text-align:right}.antab th{color:var(--mut);font-weight:600}.antab td:first-child,.antab th:first-child{text-align:left}.antab i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.peak{font-size:12.5px;line-height:1.65;margin:4px 0}
+.zone{background:var(--card);border-radius:var(--radius,8px);padding:10px;display:grid;gap:7px}
 .zone .row{flex-wrap:nowrap}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:12.5px}
-.kv b{color:#fff;font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
+.kv b{color:var(--text);font-weight:650;text-align:right;font-variant-numeric:tabular-nums}
 .kv span{color:var(--mut)}
-.sect svg{width:100%;height:150px;background:var(--sea2);border-radius:8px}
-.chk{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--ink);cursor:pointer}
-.chk input{accent-color:var(--sky);width:16px;height:16px}
+.sect svg{width:100%;height:150px;background:var(--card);border-radius:var(--radius,8px)}
+.chk{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text);cursor:pointer}
+.chk input{accent-color:var(--acc);width:16px;height:16px}
 .sl{display:grid;grid-template-columns:78px 1fr 44px;gap:8px;align-items:center;font-size:12.5px;color:var(--mut)}
-.sl output{color:#fff;text-align:right;font-variant-numeric:tabular-nums}
+.sl output{color:var(--text);text-align:right;font-variant-numeric:tabular-nums}
+#side a{color:var(--acc)}
+/* 지도형: 3D가 화면 전체, 메뉴는 떠 있는 카드 */
+[data-ui=map] #app{display:block;position:relative}
+[data-ui=map] #view{position:absolute;inset:0}
+[data-ui=map] #side{position:absolute;z-index:5;left:14px;top:14px;bottom:52px;width:350px;border:1px solid rgba(255,255,255,.6);border-radius:16px;box-shadow:0 14px 44px rgba(27,34,51,.2);backdrop-filter:blur(14px) saturate(1.2);-webkit-backdrop-filter:blur(14px) saturate(1.2)}
+[data-ui=map] .tabs{margin:0 12px;padding:3px;gap:2px;border:0;background:var(--card);border-radius:10px;top:6px}
+[data-ui=map] .tabs button{min-height:34px;border-radius:8px;box-shadow:none}
+[data-ui=map] .tabs button[aria-selected=true]{background:#fff;box-shadow:0 1px 4px rgba(27,34,51,.14)}
+[data-ui=map] details{border:0;margin:6px 10px;border-radius:12px;background:rgba(255,255,255,.55)}
+[data-ui=map] details[open]{background:#fff;box-shadow:0 1px 3px rgba(27,34,51,.06)}
+[data-ui=map] details.adv{margin:0;background:transparent;box-shadow:none}
+[data-ui=map] #views{left:378px}
+[data-ui=map] #tip{left:378px}
+[data-ui=map] #bar{left:14px;right:14px;bottom:10px;border-radius:10px}
+[data-ui=map] #secpanel{left:378px}
+@media (max-width:760px){[data-ui=map] #side{position:relative;left:0;top:0;bottom:auto;width:auto;border-radius:0}}
 </style>
 <div id="app">
 <aside id="side">
-  <div class="brand">
-    <h1>수치지형도 3D 스튜디오</h1>
-    <p>국토지리정보원 수치지형도(DXF)로 지형·건물 3D 모델을 만들고, 구역계·항공사진을 얹어 분석하고, 렌더링해서 내보냅니다.</p>
-  </div>
+  <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="1.5" y="1.5" width="29" height="29" rx="7" stroke-opacity=".35"/><path d="M6 22c3-6 7-3 10-8s6-6 10-5"/><path d="M6 26c4-4 8-2 11-5s6-4 9-3" stroke-opacity=".6"/><path d="M9 15c2-4 5-3 7-6s4-3 6-3" stroke-opacity=".6"/></svg><h1>수치지형도 3D 모델링</h1><span class="sheet" id="sheetchip" hidden></span></div>
+  <div class="uisw" role="group" aria-label="화면 스타일"><button data-ui="light" aria-pressed="true">밝게</button><button data-ui="dark" aria-pressed="false">어둡게</button><button data-ui="map" aria-pressed="false">지도형</button></div>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="model" aria-selected="true">모델</button>
+    <button role="tab" data-tab="ana" aria-selected="false">분석</button>
+    <button role="tab" data-tab="exp" aria-selected="false">내보내기</button>
+  </nav>
 
-  <details open id="d-load"><summary>1. 파일 불러오기 <small id="s-load"></small></summary>
+  <!-- ===== 모델 ===== -->
+  <section class="tabp" data-tab="model">
+  <details open id="d-load"><summary>파일 불러오기 <small id="s-load"></small></summary>
   <div class="pane">
     <label class="drop" id="drop"><b>파일을 여기에 끌어다 놓기</b>또는 눌러서 선택<input type="file" id="fin" multiple hidden></label>
-    <div class="hint">한꺼번에 넣어도 자동으로 나눕니다 · <b style="color:#fff">수치지형도 DXF</b>(1~4장, 인접 도엽) · <b style="color:#fff">구역계 DXF</b> · <b style="color:#fff">정사영상</b> TIF/JPG(+TFW) · <b style="color:#fff">건물통합정보 SHP</b>(.zip 또는 .shp·.dbf·.prj)</div>
+    <div class="hint">수치지형도 DXF · 구역계 DXF/SHP · 정사영상 TIF · 건물통합정보 SHP를 한꺼번에 넣어도 자동으로 나눕니다.</div>
     <div class="files" id="files"></div>
-    <div class="grid2">
-      <label class="hint">좌표계<select id="epsg"></select></label>
-      <label class="hint">지형 해상도<select id="res"><option value="0">자동</option><option value="1">1 m</option><option value="2">2 m</option><option value="3">3 m</option><option value="5">5 m</option><option value="10">10 m</option></select></label>
-    </div>
     <button class="pri" id="build" disabled>3D 만들기</button>
     <div class="kv" id="info"></div>
+    <details class="adv"><summary>고급 설정</summary><div class="pane">
+      <div class="grid2">
+        <label class="hint">좌표계<select id="epsg"></select></label>
+        <label class="hint">지형 해상도<select id="res"><option value="0">자동</option><option value="1">1 m</option><option value="2">2 m</option><option value="3">3 m</option><option value="5">5 m</option><option value="10">10 m</option></select></label>
+      </div>
+      <label class="chk"><input type="checkbox" id="smooth" checked>지형 매끄럽게 (등고선 계단 없애기)</label>
+    </div></details>
   </div></details>
 
-  <details id="d-layer"><summary>2. 레이어·건물 <small id="s-layer"></small></summary>
+  <details id="d-layer"><summary>건물 <small id="s-layer"></small></summary>
   <div class="pane">
-    <div class="hint">레이어 코드별 분류를 바꿀 수 있습니다. 건물은 이름·층수·색을 정하세요(코드별 이름은 추정값).</div>
-    <div class="grid2">
-      <label class="hint">층고(m)<input type="number" id="fh" value="3.3" step="0.1" min="2"></label>
-      <label class="hint">건물 색 기준<select id="bcolor"><option value="code">레이어 코드</option><option value="use">SHP 용도</option></select></label>
-    </div>
-    <div class="grid2">
-      <label class="hint">지붕 모양<select id="roof"><option value="auto">자동 (작은 집 박공·온실 아치)</option><option value="flat">모두 평지붕</option></select></label>
-      <label class="hint">벽 명암<input type="range" id="wshade" min="0.55" max="1" step="0.05" value="0.78"></label>
-    </div>
-    <label class="chk"><input type="checkbox" id="edges" checked>건물 외곽선</label>
+    <label class="hint">건물 색<select id="bcolor"><option value="code">도면 레이어별</option><option value="use">건물 용도별</option></select></label>
     <div class="zone">
-      <b style="font-size:13px">브이월드 건물 용도·층수 (내 사이트용)</b>
+      <b style="font-size:13px">브이월드 건물 용도·층수</b>
       <input type="password" id="vwkey" placeholder="브이월드 인증키" autocomplete="off" aria-label="브이월드 인증키">
       <input type="text" id="vwdom" placeholder="인증키에 등록한 서비스 URL" aria-label="서비스 URL">
       <button id="vwbtn" disabled>건물 용도·층수 불러오기</button>
-      <div class="hint" id="vwinfo">직접 운영하는 사이트에 올려서 쓸 때 작동합니다. claude.ai 안에서는 외부 접속이 막혀 있어 건물통합정보 SHP를 넣는 방식을 쓰세요. 인증키는 이 브라우저에만 저장됩니다.</div>
+      <div class="hint" id="vwinfo">내 사이트에서 작동합니다. 인증키는 이 브라우저에만 저장됩니다.</div>
     </div>
-    <div id="shpbox" class="grid2" hidden>
-      <label class="hint">층수 필드<select id="f-floor"></select></label>
-      <label class="hint">용도 필드<select id="f-use"></select></label>
-      <label class="hint">높이 필드(선택)<select id="f-hgt"></select></label>
-      <div class="hint" id="shpinfo"></div>
-    </div>
-    <div style="overflow-x:auto"><table class="ltab" id="btab"></table></div>
-    <details style="border:0"><summary style="padding:6px 0;font-size:13px">전체 레이어 분류</summary><div style="overflow-x:auto"><table class="ltab" id="ltab"></table></div></details>
     <div class="legend" id="legend"></div>
+    <details class="adv"><summary>고급 설정</summary><div class="pane">
+      <div class="grid2">
+        <label class="hint">층고(m)<input type="number" id="fh" value="3.3" step="0.1" min="2"></label>
+        <label class="hint">지붕 모양<select id="roof"><option value="auto">자동 (박공·온실 아치)</option><option value="flat">모두 평지붕</option></select></label>
+      </div>
+      <div class="sl">벽 명암<input type="range" id="wshade" min="0.55" max="1" step="0.05" value="0.78"><output></output></div>
+      <label class="chk"><input type="checkbox" id="edges" checked>건물 외곽선</label>
+      <div id="shpbox" class="grid2" hidden>
+        <label class="hint">층수 필드<select id="f-floor"></select></label>
+        <label class="hint">용도 필드<select id="f-use"></select></label>
+        <label class="hint">높이 필드(선택)<select id="f-hgt"></select></label>
+        <div class="hint" id="shpinfo"></div>
+      </div>
+      <div class="hint">도면 레이어별 이름·층수·색</div>
+      <div style="overflow-x:auto"><table class="ltab" id="btab"></table></div>
+      <details style="border:0"><summary style="padding:6px 0;font-size:13px">전체 레이어 분류</summary><div style="overflow-x:auto"><table class="ltab" id="ltab"></table></div></details>
+    </div></details>
     <button id="rebuild" disabled>건물 다시 세우기</button>
   </div></details>
 
-  <details id="d-terr"><summary>3. 지형 표현</summary>
+  <details id="d-terr"><summary>지형</summary>
   <div class="pane">
-    <label class="hint">바탕<select id="base"><option value="white">흰색 명암</option><option value="natural">자연색 (도면 자료로 생성)</option><option value="elev">표고 색</option><option value="slope">경사도 분석</option><option value="ortho">항공사진</option></select></label>
-    <div class="sl">음영 굽기<input type="range" id="hs" min="0" max="1" step="0.05" value="0.6"><output></output></div>
+    <label class="hint">바탕<select id="base"><option value="white">흰색 명암</option><option value="natural">자연색 (도면 자료로 생성)</option><option value="elev">표고 색</option><option value="slope">경사도</option><option value="ortho">항공사진</option></select></label>
     <div class="sl">수직 과장<input type="range" id="exag" min="1" max="3" step="0.1" value="1"><output></output></div>
     <div class="grid2">
-      <label class="chk"><input type="checkbox" id="o-cont" checked>등고선</label>
       <label class="chk"><input type="checkbox" id="o-road" checked>도로</label>
       <label class="chk"><input type="checkbox" id="o-water" checked>하천·수면</label>
-      <label class="chk"><input type="checkbox" id="o-veg">식생 경계</label>
-      <label class="chk"><input type="checkbox" id="o-adm">행정 경계</label>
+      <label class="chk"><input type="checkbox" id="o-cont">등고선</label>
       <label class="chk"><input type="checkbox" id="o-bld" checked>건물</label>
     </div>
     <div class="legend" id="slopeleg" hidden></div>
-    <div class="hint">자연색: 경사·높이로 숲과 들을 나누고, 수치지형도의 논·밭 기호, 하천, 도로를 칠해 위성사진처럼 만든 이미지입니다(실제 사진 아님).</div>
-    <button id="satbtn" disabled>브이월드 위성영상 입히기 (내 사이트·인증키)</button>
+    <button id="satbtn" disabled>브이월드 위성영상 입히기</button>
     <div class="hint" id="satinfo"></div>
+    <details class="adv"><summary>고급 설정</summary><div class="pane">
+      <div class="sl">음영 굽기<input type="range" id="hs" min="0" max="1" step="0.05" value="0.6"><output></output></div>
+      <div class="grid2">
+        <label class="chk"><input type="checkbox" id="o-veg">식생 경계</label>
+        <label class="chk"><input type="checkbox" id="o-adm">행정 경계</label>
+      </div>
+      <div class="hint">자연색: 경사·높이와 수치지형도의 논·밭·하천·도로로 만든 이미지입니다(실제 사진 아님).</div>
+    </div></details>
   </div></details>
 
-  <details id="d-zone"><summary>4. 구역계 <small id="s-zone"></small></summary>
+  <details id="d-zone"><summary>구역계 <small id="s-zone"></small></summary>
   <div class="pane">
-    <div class="hint">구역계 DXF를 1번에 넣으면 여기에 나옵니다. 베셀(5174 등) 좌표는 자동 변환됩니다. 역할을 기정·변경으로 정하면 편입·제척을 계산합니다.</div>
+    <div class="hint">구역계 DXF·SHP를 넣으면 여기에 나옵니다. 체크를 끄면 화면에서 숨겨집니다.</div>
     <div id="zones" class="files"></div>
     <div id="diff" class="zone" hidden></div>
     <label class="chk"><input type="checkbox" id="wall">변경 구역계에 반투명 벽 세우기</label>
     <div class="sl">벽 높이<input type="range" id="wallh" min="5" max="80" step="1" value="25"><output></output></div>
   </div></details>
 
-  <details id="d-ana"><summary>5. 분석</summary>
-  <div class="pane sect">
-    <b style="font-size:13px">표고·경사 분석 (SHP)</b>
-    <div class="grid2"><label class="hint">분석 셀 크기 (m)<input type="number" id="ancell" min="0.5" max="200" step="0.5" value="5"></label><label class="hint">집계 범위<select id="anarea"><option value="all">도엽 전체</option></select></label></div>
-    <div class="hint" id="ancnt"></div>
-    <label class="hint">표고 구간 경계 (m, 쉼표로 구분)<input id="elbrk" placeholder="예: 100,150,200,250"></label>
-    <div class="row"><label class="hint" style="flex:1">간격 m<input type="number" id="elstep" min="1" step="1" value="50"></label><button id="elauto" style="flex:1;align-self:flex-end">간격으로 채우기</button></div>
-    <label class="hint">경사 구간 경계 (°, 쉼표로 구분)<input id="slbrk" value="5,15,25,35"></label>
-    <div class="row"><button id="slstd1" style="flex:1">5·15·25·35°</button><button id="slstd2" style="flex:1">15·20·25·30°</button></div>
-    <button id="anrun" disabled>분석 적용 (범례·화면 반영)</button>
-    <div class="grid2"><button id="anel" disabled>표고 화면</button><button id="ansl" disabled>경사 화면</button></div>
-    <label class="chk"><input type="checkbox" id="anmark" checked>최고점·최저점 표시</label>
+  <details id="d-rend"><summary>렌더링</summary>
+  <div class="pane">
+    <label class="chk"><input type="checkbox" id="hq">고품질 렌더링 (하늘·그림자·색 보정)</label>
+    <div class="sl">태양 방위<input type="range" id="saz" min="0" max="360" step="1" value="225"><output></output></div>
+    <div class="sl">태양 고도<input type="range" id="sel" min="5" max="85" step="1" value="35"><output></output></div>
+    <details class="adv"><summary>고급 설정</summary><div class="pane">
+      <div class="sl">노출<input type="range" id="expo" min="0.4" max="2" step="0.05" value="1"><output></output></div>
+      <div class="sl">대비<input type="range" id="contr" min="0.7" max="1.5" step="0.05" value="1.08"><output></output></div>
+      <div class="sl">채도<input type="range" id="satu" min="0.5" max="1.6" step="0.05" value="1.12"><output></output></div>
+      <div class="sl">안개<input type="range" id="fog" min="0" max="1" step="0.05" value="0.35"><output></output></div>
+      <div class="sl">AO 음영<input type="range" id="ao" min="0" max="1" step="0.05" value="0.6"><output></output></div>
+      <div class="sl">비네팅<input type="range" id="vig" min="0" max="0.6" step="0.05" value="0.2"><output></output></div>
+    </div></details>
+  </div></details>
+  </section>
+
+  <!-- ===== 분석 ===== -->
+  <section class="tabp" data-tab="ana" hidden>
+  <details open id="d-ana"><summary>표고·경사</summary>
+  <div class="pane">
+    <label class="hint">집계 범위<select id="anarea"><option value="all">도엽 전체</option></select></label>
+    <button class="pri" id="anrun" disabled>분석 적용</button>
+    <div class="grid2"><button id="anel" disabled>표고 보기</button><button id="ansl" disabled>경사 보기</button></div>
     <div id="aninfo"></div>
-    <div class="grid2"><button id="anshp" disabled>도엽 전체 SHP</button><button id="anshpz" disabled>구역계별 SHP</button></div>
-    <div class="hint">도엽 전체: 도엽 범위 그대로 받습니다. 구역계별: 넣은 구역계마다 폴더(기정 구역계, 변경 구역계 …)를 나누고, 구역계 선으로 정확히 잘라 면적을 계산합니다. 각각 표고(ELEV)·경사(SLOPE) 면, 최고·최저점(PEAK), 면적표(CSV)가 들어 있습니다. 좌표는 수치지형도와 같은 TM 좌표계이고 .prj가 함께 들어 있어 QGIS·ArcGIS에서 바로 겹쳐집니다.</div>
-    <b style="font-size:13px;margin-top:6px">단면도</b>
+    <details class="adv"><summary>고급 설정 (셀 크기·구간)</summary><div class="pane">
+      <label class="hint">분석 셀 크기 (m)<input type="number" id="ancell" min="0.5" max="200" step="0.5" value="5"></label>
+      <div class="hint" id="ancnt"></div>
+      <label class="hint">표고 구간 경계 (m, 쉼표로 구분)<input id="elbrk" placeholder="예: 100,150,200,250"></label>
+      <div class="row"><label class="hint" style="flex:1">간격 m<input type="number" id="elstep" min="1" step="1" value="50"></label><button id="elauto" style="flex:1;align-self:flex-end">간격으로 채우기</button></div>
+      <label class="hint">경사 구간 경계 (°, 쉼표로 구분)<input id="slbrk" value="5,15,25,35"></label>
+      <div class="row"><button id="slstd1" style="flex:1">5·15·25·35°</button><button id="slstd2" style="flex:1">15·20·25·30°</button></div>
+      <div class="hint">바꾼 뒤 [분석 적용]을 누르세요.</div>
+    </div></details>
+  </div></details>
+
+  <details id="d-sec"><summary>단면도</summary>
+  <div class="pane sect">
     <button id="secbtn" disabled>단면 그리기 (지형에서 두 점 클릭)</button>
     <svg id="secsvg" viewBox="0 0 320 150" hidden></svg>
     <div class="grid2"><button id="secopen" hidden>단면도 크게 보기</button><button id="secclear">단면 지우기</button></div>
-    <button id="secdata" disabled>단면 자료 내보내기 (SHP·CSV·PNG)</button>
     <div class="kv" id="secinfo"></div>
-    <b style="font-size:13px;margin-top:6px">조망점 분석</b>
+  </div></details>
+
+  <details id="d-vp"><summary>조망점·가시권</summary>
+  <div class="pane">
     <button id="vpbtn" disabled>조망점 찍기 (지형 클릭)</button>
     <div class="sl">방위<input type="range" id="vpaz" min="0" max="359" step="1" value="0"><output></output></div>
     <div class="sl">상하각<input type="range" id="vptilt" min="-45" max="45" step="1" value="0"><output></output></div>
     <div class="sl">화각<input type="range" id="vpfov" min="15" max="100" step="1" value="60"><output></output></div>
-    <div class="sl">눈높이 m<input type="range" id="vph" min="1" max="50" step="0.5" value="1.6"><output></output></div>
-    <button id="vpclear">조망점 지우기 (분석 끄기)</button>
-    <label class="chk"><input type="checkbox" id="vpon" disabled>조망점 시점으로 보기 (드래그로 둘러보기, 휠로 화각)</label>
-    <div class="grid2"><button id="vpshot" disabled>조망 화면 PNG</button><button id="vpdata" disabled>조망점·가시권 SHP</button></div>
-    <label class="chk"><input type="checkbox" id="vson">가시권 표시 (노랑: 보임, 남색: 안 보임)</label>
-    <div class="row"><label class="chk" style="flex:1"><input type="checkbox" id="vssec" checked>화각 안만</label><label class="hint" style="flex:1">반경 m<input type="number" id="vsr" value="2000" min="200" max="8000" step="100"></label></div>
+    <label class="chk"><input type="checkbox" id="vpon" disabled>조망점 시점으로 보기</label>
+    <label class="chk"><input type="checkbox" id="vson">가시권 표시 (노랑 보임 · 남색 안 보임)</label>
+    <button id="vpclear">조망점 지우기</button>
     <div class="kv" id="vsinfo"></div>
-    <b style="font-size:13px;margin-top:6px">일조</b>
+    <details class="adv"><summary>고급 설정</summary><div class="pane">
+      <div class="sl">눈높이 m<input type="range" id="vph" min="1" max="50" step="0.5" value="1.6"><output></output></div>
+      <div class="row"><label class="chk" style="flex:1"><input type="checkbox" id="vssec" checked>가시권은 화각 안만</label><label class="hint" style="flex:1">반경 m<input type="number" id="vsr" value="2000" min="200" max="8000" step="100"></label></div>
+    </div></details>
+  </div></details>
+
+  <details id="d-sun"><summary>일조</summary>
+  <div class="pane">
     <label class="chk"><input type="checkbox" id="sunon">일조 모드 (날짜·시각의 실제 태양 위치)</label>
     <div class="grid2"><label class="hint">날짜<input type="date" id="sdate"></label><label class="hint">시각 <span id="stime-o"></span><input type="range" id="stime" min="6" max="19" step="0.25" value="12"></label></div>
     <div class="kv" id="suninfo"></div>
   </div></details>
+  <div class="hint" style="padding:12px 18px">분석 결과 파일은 <a href="#" data-goto="exp" >내보내기</a> 탭에서 받습니다.</div>
+  </section>
 
-  <details id="d-rend"><summary>6. 렌더링 보정</summary>
-  <div class="pane">
-    <label class="chk"><input type="checkbox" id="hq">고품질 렌더링 (하늘·그림자·AO·색 보정)</label>
-    <div class="sl">태양 방위<input type="range" id="saz" min="0" max="360" step="1" value="225"><output></output></div>
-    <div class="sl">태양 고도<input type="range" id="sel" min="5" max="85" step="1" value="35"><output></output></div>
-    <div class="sl">노출<input type="range" id="expo" min="0.4" max="2" step="0.05" value="1"><output></output></div>
-    <div class="sl">대비<input type="range" id="contr" min="0.7" max="1.5" step="0.05" value="1.08"><output></output></div>
-    <div class="sl">채도<input type="range" id="satu" min="0.5" max="1.6" step="0.05" value="1.12"><output></output></div>
-    <div class="sl">안개<input type="range" id="fog" min="0" max="1" step="0.05" value="0.35"><output></output></div>
-    <div class="sl">AO 음영<input type="range" id="ao" min="0" max="1" step="0.05" value="0.6"><output></output></div>
-    <div class="sl">비네팅<input type="range" id="vig" min="0" max="0.6" step="0.05" value="0.2"><output></output></div>
-    <div class="row"><select id="shot" style="flex:1"><option value="1">화면 크기</option><option value="2" selected>2배</option><option value="3">3배</option><option value="4">4배</option></select><button class="pk" id="shotbtn" disabled style="flex:1.4">이미지 저장 (PNG)</button></div>
-  </div></details>
-
-  <details id="d-exp"><summary>7. 내보내기</summary>
-  <div class="pane">
-    <label class="hint">좌표<select id="xcoord"><option value="local">로컬(중심 0,0) — 권장</option><option value="tm">원래 TM 좌표 (3DM만)</option></select></label>
-    <label class="hint">지형 정밀도<select id="xlod"><option value="auto">자동 (스케치업만 가볍게)</option><option value="full">원본</option><option value="mid">보통 (약 60만 점)</option><option value="light">가볍게 (약 25만 점)</option></select></label>
+  <!-- ===== 내보내기 ===== -->
+  <section class="tabp" data-tab="exp" hidden>
+  <div class="pane" style="padding-top:14px">
+    <b class="sh">3D 모델</b>
     <div class="grid2">
       <button id="x3dm" disabled>라이노 3DM</button>
       <button id="xdae" disabled>스케치업 DAE</button>
       <button id="xglb" disabled>GLB (뷰어용)</button>
       <button id="xobj" disabled>OBJ+텍스처</button>
     </div>
-    <button id="xtex" disabled>지형 이미지만 저장 (PNG)</button>
-    <b style="font-size:13px;margin-top:8px">분석 자료</b>
-    <div class="grid2">
-      <button id="e-secpng" disabled>단면도 PNG</button>
-      <button id="e-secdata" disabled>단면 자료 (SHP·CSV)</button>
-      <button id="e-vppng" disabled>조망 화면 PNG</button>
-      <button id="e-vpdata" disabled>조망점·가시권 SHP</button>
-    </div>
-    <div class="grid2"><button id="e-anshp" disabled>표고·경사 SHP (도엽 전체)</button><button id="e-anshpz" disabled>표고·경사 SHP (구역계별)</button></div>
+    <details class="adv"><summary>고급 설정</summary><div class="pane">
+      <label class="hint">좌표<select id="xcoord"><option value="local">로컬(중심 0,0) — 권장</option><option value="tm">원래 TM 좌표 (3DM만)</option></select></label>
+      <label class="hint">지형 정밀도<select id="xlod"><option value="auto">자동 (스케치업만 가볍게)</option><option value="full">원본</option><option value="mid">보통 (약 60만 점)</option><option value="light">가볍게 (약 25만 점)</option></select></label>
+      <div class="hint">모델 파일은 zip으로 묶어 저장됩니다. 로컬 좌표의 원점은 zip 안 info.txt에 적힙니다.</div>
+    </div></details>
+
+    <b class="sh">이미지</b>
+    <div class="row"><select id="shot" style="flex:1" aria-label="이미지 크기"><option value="1">화면 크기</option><option value="2" selected>2배</option><option value="3">3배</option><option value="4">4배</option></select><button class="pk" id="shotbtn" disabled style="flex:1.4">지금 화면 PNG</button></div>
+    <button id="xtex" disabled>지형 바탕 이미지 PNG</button>
+
+    <b class="sh">SHP 좌표계</b>
+    <select id="shpcrs" aria-label="SHP 좌표계"><option value="0">작업 좌표계 그대로</option><option value="5186">EPSG:5186 GRS80 중부원점</option><option value="5174">EPSG:5174 베셀 중부원점(보정)</option><option value="5185">EPSG:5185 GRS80 서부원점</option><option value="5187">EPSG:5187 GRS80 동부원점</option><option value="5188">EPSG:5188 GRS80 동해원점</option><option value="5173">EPSG:5173 베셀 서부원점(보정)</option><option value="5176">EPSG:5176 베셀 동부원점(보정)</option><option value="5177">EPSG:5177 베셀 동해원점(보정)</option><option value="5179">EPSG:5179 UTM-K</option></select>
+    <div class="hint" id="shpcrsinfo">아래 모든 SHP와 CSV 좌표에 적용됩니다.</div>
+    <b class="sh">표고·경사</b>
+    <div class="grid2"><button id="anshp" disabled>도엽 전체 SHP</button><button id="anshpz" disabled>구역계 범위 SHP</button></div>
+    <div class="hint">구역계 범위: 구역계마다 폴더를 나누고 구역계 선으로 잘라 냅니다. 표고·경사 면, 최고·최저점, 면적표(CSV)가 들어 있습니다.</div>
+
+    <b class="sh">단면도</b>
+    <div class="grid2"><button id="e-secpng" disabled>단면도 PNG</button><button id="secdata" disabled>단면 자료 SHP·CSV</button></div>
+
+    <b class="sh">조망점</b>
+    <div class="grid2"><button id="vpshot" disabled>조망 화면 PNG</button><button id="vpdata" disabled>조망점·가시권 SHP</button></div>
+
     <div class="hint" id="e-hint"></div>
-    <div class="hint">모델 파일은 zip으로 묶어 저장됩니다. 로컬 좌표의 원점은 zip 안 info.txt에 적힙니다.</div>
+    <div class="hint">SHP는 수치지형도와 같은 TM 좌표계이고 .prj·.cpg가 들어 있어 QGIS·ArcGIS에서 바로 겹쳐집니다.</div>
     <div class="hint" id="xmsg"></div>
-  </div></details>
-  <div class="hint" style="padding:14px 18px 22px">결과물은 참고용이며 공식 측량성과가 아닙니다. 파일은 이 브라우저 안에서만 처리되고 서버로 전송되지 않습니다.</div>
+  </div>
+  </section>
+  <div class="hint" style="padding:14px 18px 22px">결과물은 참고용이며 공식 측량성과가 아닙니다. 파일은 이 브라우저 안에서만 처리됩니다.</div>
 </aside>
 
 <style>
-#view{position:relative;background:linear-gradient(#dfe8f1,#f3f6f9);overflow:hidden}
+#view{position:relative;background:var(--view-bg);overflow:hidden}
 #cv{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
-#empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:#3a5674;padding:24px}
-#empty svg{width:min(420px,70%);height:auto}
-#empty h2{margin:10px 0 6px;font-size:22px;color:var(--sea)}
+#empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--mut);padding:24px}
+#empty svg{width:min(360px,60%);height:auto;color:var(--acc)}
+#empty h2{margin:14px 0 6px;font-size:21px;color:var(--text);letter-spacing:-.02em}
 #empty p{margin:0;font-size:14px}
-#bar{position:absolute;left:0;right:0;bottom:0;display:flex;gap:16px;flex-wrap:wrap;padding:7px 12px;background:rgba(10,37,64,.82);color:#dbe8f5;font-size:12px;font-variant-numeric:tabular-nums}
-#busy{position:absolute;left:50%;top:18px;transform:translateX(-50%);background:var(--sea);color:#fff;padding:9px 16px;border-radius:24px;font-size:13px;box-shadow:0 6px 24px rgba(0,0,0,.25)}
-#secpanel{position:absolute;left:12px;right:12px;bottom:40px;height:min(46%,420px);background:#fff;border-radius:12px;box-shadow:0 10px 40px rgba(0,0,0,.28);display:flex;flex-direction:column;overflow:hidden}
-.sph{display:flex;gap:8px;align-items:center;padding:8px 10px;background:var(--sea);color:#fff;flex-wrap:wrap}.sph b{flex:1}.sph button,.sph select{min-height:32px;padding:4px 10px;font-size:12.5px}.sph select{width:auto}
+#bar{position:absolute;left:0;right:0;bottom:0;display:flex;gap:16px;flex-wrap:wrap;padding:7px 12px;background:var(--ov-bg);color:var(--mut);border-top:1px solid var(--ov-line);font-size:12px;font-variant-numeric:tabular-nums;backdrop-filter:blur(8px)}
+#bar #b-crs,#bar #b-xy{color:var(--ov-fg);font-weight:600}
+#busy{position:absolute;left:50%;top:18px;transform:translateX(-50%);background:var(--ov-fg);color:var(--panel);padding:9px 16px;border-radius:24px;font-size:13px;box-shadow:var(--ov-shadow);z-index:6}
+#secpanel{position:absolute;left:12px;right:12px;bottom:44px;height:min(46%,420px);background:#fff;border-radius:12px;box-shadow:0 10px 40px rgba(0,0,0,.24);display:flex;flex-direction:column;overflow:hidden;z-index:4}
+.sph{display:flex;gap:8px;align-items:center;padding:8px 10px;background:var(--panel);color:var(--text);border-bottom:1px solid var(--line);flex-wrap:wrap}.sph b{flex:1}.sph button,.sph select{min-height:32px;padding:4px 10px;font-size:12.5px}.sph select{width:auto}
 #seccv{flex:1;width:100%;min-height:0;display:block}
-#dlpop{position:absolute;right:12px;bottom:44px;background:var(--sea);color:#fff;padding:10px 12px;border-radius:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;max-width:min(560px,90%);box-shadow:0 8px 30px rgba(0,0,0,.3);font-size:12.5px;z-index:5}.dlbtn{background:var(--sky);color:var(--sea);font-weight:700;padding:8px 12px;border-radius:8px;text-decoration:none}
-#views{position:absolute;left:12px;top:12px;display:flex;gap:4px;flex-wrap:wrap}#views button{min-height:34px;padding:5px 10px;font-size:12.5px;background:rgba(10,37,64,.85);border-color:rgba(143,211,255,.35)}
-#tip{position:absolute;right:12px;top:12px;background:rgba(10,37,64,.85);color:#fff;font-size:12px;padding:8px 10px;border-radius:8px;max-width:260px}
-@media (max-width:760px){#app{grid-template-columns:1fr;grid-template-rows:55vh 1fr}#view{grid-row:1}#side{grid-row:2}body{overflow:auto}}
+#dlpop{position:absolute;right:12px;bottom:44px;background:var(--ov-bg);color:var(--ov-fg);border:1px solid var(--ov-line);padding:10px 12px;border-radius:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;max-width:min(560px,90%);box-shadow:var(--ov-shadow);font-size:12.5px;z-index:6}
+.dlbtn{background:var(--acc);color:var(--on-acc);font-weight:700;padding:8px 12px;border-radius:8px;text-decoration:none}
+#views{position:absolute;left:12px;top:12px;display:flex;gap:0;background:var(--ov-bg);border:1px solid var(--ov-line);border-radius:10px;padding:3px;box-shadow:var(--ov-shadow);backdrop-filter:blur(8px)}
+#views button{min-height:32px;padding:4px 11px;font-size:12.5px;background:transparent;border:0;color:var(--ov-fg);border-radius:7px}
+#views button:hover{background:var(--acc-soft)}
+#tip{position:absolute;left:12px;top:60px;background:var(--ov-bg);color:var(--ov-fg);border:1px solid var(--ov-line);font-size:12px;padding:8px 10px;border-radius:8px;max-width:280px;box-shadow:var(--ov-shadow)}
+#layers{position:absolute;right:12px;top:12px;background:var(--ov-bg);color:var(--ov-fg);border:1px solid var(--ov-line);border-radius:12px;padding:10px 12px;font-size:12.5px;display:grid;gap:5px;min-width:160px;max-width:230px;box-shadow:var(--ov-shadow);backdrop-filter:blur(8px)}
+#layers b{font-size:12.5px;color:var(--ov-fg);display:flex;justify-content:space-between;align-items:center;cursor:pointer}
+#layers .hint{font-size:11.5px}
+#layers .chk{font-size:12.5px;color:var(--ov-fg)}#layers .chk input{width:14px;height:14px}
+#layers i.sw{display:inline-block;width:14px;height:0;border-top:3px solid;vertical-align:middle;margin-right:2px}
+@media (max-width:760px){#bar>span:nth-child(2){display:none}#layers{max-width:160px}#app{grid-template-columns:1fr;grid-template-rows:55vh 1fr}#view{grid-row:1}#side{grid-row:2}body{overflow:auto}}
 </style>
 <main id="view">
   <canvas id="cv"></canvas>
   <div id="empty">
     <div>
-      <svg viewBox="0 0 400 220" aria-hidden="true">
-        <defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fd3ff"/><stop offset="1" stop-color="#1a4675"/></linearGradient></defs>
-        <path d="M20 170 L90 95 L130 125 L195 45 L250 110 L290 80 L380 170 Z" fill="url(#g1)" opacity=".9"/>
-        <path d="M20 170 L380 170 L340 205 L60 205 Z" fill="#0a2540"/>
-        <g fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="1.4"><path d="M60 158 Q120 120 160 140 T260 130 T350 158"/><path d="M100 140 Q150 100 190 110 T290 105"/><path d="M150 112 Q185 75 215 85 T265 95"/></g>
-        <rect x="150" y="128" width="18" height="22" fill="#ff5c8a"/><rect x="176" y="120" width="14" height="30" fill="#fff"/><rect x="198" y="132" width="20" height="18" fill="#ffd36b"/>
+      <svg viewBox="0 0 360 200" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4">
+        <path d="M20 160c40-30 70-10 100-40s60-60 110-50 80 40 110 30" stroke-opacity=".25"/>
+        <path d="M50 160c30-22 55-8 80-30s45-45 85-38 60 30 85 22" stroke-opacity=".4"/>
+        <path d="M85 158c22-16 40-6 58-22s32-32 60-27 42 21 60 16" stroke-opacity=".6"/>
+        <path d="M122 156c14-10 26-4 38-14s20-20 38-17 26 13 38 10" stroke-opacity=".8"/>
+        <path d="M160 152c8-6 15-3 22-9s12-11 22-9" stroke-width="1.8"/>
+        <path d="M10 178h340" stroke-opacity=".2"/>
       </svg>
       <h2>수치지형도 DXF를 넣어 주세요</h2>
-      <p>왼쪽 1번에 파일을 끌어다 놓고 <b>3D 만들기</b>를 누르면 이 화면에 지형이 나타납니다.</p>
+      <p>모델 탭에 DXF를 끌어다 놓고 <b>3D 만들기</b>를 누르면 여기에 지형이 올라옵니다.</p>
     </div>
   </div>
   <div id="busy" hidden></div>
   <div id="tip" hidden></div>
+  <div id="layers" hidden><b id="lyhead">표시 <span>▴</span></b><div id="lybody" style="display:grid;gap:5px"></div></div>
   <div id="views" role="toolbar" aria-label="시점"><button data-v="home" title="전체 보기">전체</button><button data-v="top" title="위에서">평면</button><button data-v="n" title="북쪽에서 보기">북</button><button data-v="s" title="남쪽에서 보기">남</button><button data-v="e" title="동쪽에서 보기">동</button><button data-v="w" title="서쪽에서 보기">서</button></div>
   <div id="secpanel" hidden>
     <div class="sph"><b>단면도</b><label class="hint" style="display:flex;gap:6px;align-items:center">수직 과장<select id="secvex"><option value="0" id="secauto">자동</option><option>1</option><option>2</option><option>3</option><option>5</option><option>10</option></select></label><button id="secsave">PNG 저장</button><button id="secclose" aria-label="닫기">닫기</button></div>
