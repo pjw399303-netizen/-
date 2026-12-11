@@ -282,6 +282,17 @@ button:disabled{opacity:.42;cursor:not-allowed}
       <button id="xglb" disabled>GLB (뷰어용)</button>
       <button id="xobj" disabled>OBJ+텍스처</button>
     </div>
+    <div class="zone" id="glbbases">
+      <b style="font-size:13px">GLB에 넣을 지형 바탕 (뷰어에서 켜고 끄기)</b>
+      <div class="grid2">
+        <label class="chk"><input type="checkbox" value="white" checked>흰색 명암</label>
+        <label class="chk"><input type="checkbox" value="ortho" checked>항공사진·위성</label>
+        <label class="chk"><input type="checkbox" value="natural">자연색</label>
+        <label class="chk"><input type="checkbox" value="elev">표고</label>
+        <label class="chk"><input type="checkbox" value="slope">경사</label>
+      </div>
+      <div class="hint">고른 바탕마다 지형이 하나씩 들어갑니다. 3dviewer.net 등에서 모델 목록의 눈 모양을 눌러 하나만 켜 두세요. 항공사진·위성은 불러왔을 때만 들어갑니다.</div>
+    </div>
     <details class="adv"><summary>고급 설정</summary><div class="pane">
       <label class="hint">좌표<select id="xcoord"><option value="local">로컬(중심 0,0) — 권장</option><option value="tm">원래 TM 좌표 (3DM만)</option></select></label>
       <label class="hint">지형 정밀도<select id="xlod"><option value="auto">자동 (스케치업만 가볍게)</option><option value="full">원본</option><option value="mid">보통 (약 60만 점)</option><option value="light">가볍게 (약 25만 점)</option></select></label>
@@ -367,6 +378,6 @@ button:disabled{opacity:.42;cursor:not-allowed}
   <div id="bar"><span id="b-crs">좌표계 —</span><span>왼쪽 드래그: 회전 · 오른쪽 드래그 / 휠 누르고 드래그 / 스페이스+드래그: 이동 · 휠: 확대 · 더블클릭: 그 지점으로</span><span id="b-xy">X — Y —</span><span id="b-z">표고 —</span><span id="b-n"></span></div>
 </main>
 </div>
-<script type="module" src="./app.js"></script>
+<script type="module" src="./app.js?v=20261211c"></script>
 </body>
 </html>

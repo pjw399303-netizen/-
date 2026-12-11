@@ -84,7 +84,7 @@
 |---|---|---|
 | 라이노 3DM | zip(.3dm) | 지형, 건물, 구역계 레이어 구분 |
 | 스케치업 DAE | zip(.dae + terrain.jpg) | 스케치업 → 파일 → 가져오기 → COLLADA |
-| GLB | zip(.glb) | 텍스처 포함 한 파일. [3dviewer.net](https://3dviewer.net)에서 바로 볼 수 있음 |
+| GLB | zip(.glb) | 텍스처 포함 한 파일. 내보내기 탭에서 고른 바탕(흰색 명암, 항공사진·위성, 자연색, 표고, 경사)마다 지형이 하나씩 들어가 [3dviewer.net](https://3dviewer.net) 모델 목록에서 켜고 끌 수 있음. 건물 용도색 유지 |
 | OBJ+텍스처 | zip(.obj, .mtl, .jpg) | |
 | 지형 이미지 | PNG | 지금 바탕 그대로 |
 | 단면도 PNG | PNG | |

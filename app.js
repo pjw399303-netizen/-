@@ -1,5 +1,5 @@
 import { THREE, OrbitControls, GLTFExporter, Sky, EffectComposer, RenderPass, GTAOPass, ShaderPass, OutputPass, Delaunator, proj4, polygonClipping, tiffFromArrayBuffer, parseShp, parseDbf, shpCombine, rhino3dmFactory, zipSync, unzipSync, strToU8 } from './vendor.js';
-import * as C from './core.js';
+import * as C from './core.js?v=20261211c';
 
 const $ = s => document.querySelector(s);
 const tick = () => new Promise(r => setTimeout(r, 30));
@@ -457,7 +457,7 @@ function buildBuildings() {
     }
     if (!use) { const g = C.useCategory(name); if (g.name !== '기타') use = g.name; }   // 자료가 없으면 도면 레이어 이름(일반주택·공장·온실 등)으로 추정
     if (byUse) {
-      const u = use ? C.useCategory(use) : { name: '기타', color: '#616161' };
+      const u = use ? C.useCategory(use) : { name: '정보 없음', color: '#cfcfca' };   // 건물통합정보와 연결 안 된 건물은 '기타'와 따로 셈
       S.useCnt[u.name] = (S.useCnt[u.name] || 0) + 1;
       if (S.useSel.size && !S.useSel.has(u.name)) { key = 'use:_off'; name = '선택 외'; color = '#d9d9d6'; }
       else { key = 'use:' + u.name; name = u.name; color = u.color; }
@@ -624,7 +624,23 @@ function matchRing(ring) {
     // 같은 점수면 용도 값이 있는 쪽, 그다음 층수가 많은 쪽
     if (s > bs || (s === bs && s > 0 && best && !best.p[S.fUse] && p.p[S.fUse])) { bs = s; best = p; }
   }
-  return bs > 0 ? best.p : null;
+  if (bs > 0) return best.p;
+  // 겹치는 게 없으면 3 m 안에 있는 가장 가까운 건물 (좌표가 조금 어긋난 경우)
+  const [cx, cy] = pts[0]; let nd = 3, near = null;
+  for (const id of nearIds(cx, cy, 3)) {
+    const r = I.polys[id].r;
+    for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+      const ax = r[j][0], ay = r[j][1], bx = r[i][0], by = r[i][1], dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+      const t = L ? Math.max(0, Math.min(1, ((cx - ax) * dx + (cy - ay) * dy) / L)) : 0, d = Math.hypot(ax + t * dx - cx, ay + t * dy - cy);
+      if (d < nd) { nd = d; near = I.polys[id]; }
+    }
+  }
+  return near ? near.p : null;
+}
+function nearIds(x, y, r) {
+  const I = S.shpIdx, out = new Set();
+  for (let gx = Math.floor((x - r) / I.cell); gx <= Math.floor((x + r) / I.cell); gx++) for (let gy = Math.floor((y - r) / I.cell); gy <= Math.floor((y + r) / I.cell); gy++) for (const id of I.grid.get(gx + ',' + gy) || []) out.add(id);
+  return out;
 }
 for (const [id, k] of [['#f-floor', 'fFloor'], ['#f-use', 'fUse'], ['#f-hgt', 'fHgt']]) $(id).onchange = () => { S[k] = $(id).value; buildBuildings(); };
 
@@ -1928,15 +1944,44 @@ function exportMeshes() {
   root.traverse(o => { if (o.isMesh && o.visible) out.push(o); });
   return out;
 }
+// GLB: 고른 바탕마다 지형을 하나씩 넣어 뷰어에서 켜고 끌 수 있게 함
+const BASE_NAME = { white: '흰색명암', natural: '자연색', ortho: '항공사진_위성', elev: '표고', slope: '경사' };
+function baseSnapshot(mode) {
+  const cur = $('#base').value; $('#base').value = mode; drawTexture();
+  const src = S.tex, k = Math.min(1, 4096 / Math.max(src.width, src.height)), c = document.createElement('canvas');
+  c.width = Math.round(src.width * k); c.height = Math.round(src.height * k); c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  $('#base').value = cur;
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.flipY = S.terrain.material.map?.flipY ?? true; t.userData.mimeType = 'image/jpeg';
+  return t;
+}
 $('#xglb').onclick = async () => {
   busy('GLB 만드는 중…'); await tick();
+  const bases = [...document.querySelectorAll('#glbbases input:checked')].map(i => i.value).filter(v => v !== 'ortho' || S.orC);
+  if (!bases.length) bases.push($('#base').value);
+  const extra = [], restore = [];
   try { await withTerrainLOD('glb', async () => {
+    // 바탕별 지형 사본
+    for (const b of bases) {
+      busy(`GLB 지형 바탕 만드는 중: ${BASE_NAME[b] || b}`); await tick();
+      const m = new THREE.Mesh(S.terrain.geometry, new THREE.MeshStandardMaterial({ map: baseSnapshot(b), roughness: 0.95, metalness: 0, name: '지형_' + (BASE_NAME[b] || b) }));
+      m.name = '지형_' + (BASE_NAME[b] || b); root.add(m); extra.push(m);
+    }
+    drawTexture();
+    S.terrain.visible = false;
+    // 건물 용도색: 꼭짓점 색 대신 재질 색으로 (뷰어에 따라 꼭짓점 색이 재질 색을 덮어써 회색이 되는 문제)
+    root.traverse(o => { if (o.isMesh && o.geometry.attributes.color && o !== S.terrain) { restore.push([o, o.geometry.attributes.color, o.material.vertexColors]); o.geometry.deleteAttribute('color'); o.material.vertexColors = false; o.material.needsUpdate = true; } });
+    busy('GLB 저장 중…'); await tick();
     const wrap = new THREE.Group(); wrap.rotation.x = -Math.PI / 2;
     scene.remove(root); wrap.add(root); wrap.updateMatrixWorld(true);
     let buf; try { buf = await new GLTFExporter().parseAsync(wrap, { binary: true, onlyVisible: true }); } finally { wrap.remove(root); scene.add(root); }
-    const z = zipSync({ [`${baseName()}.glb`]: new Uint8Array(buf), 'info.txt': strToU8(infoText('GLB는 Y-up 좌표계로 저장됨(뷰어 표준).')) }, { level: 6 });
+    const z = zipSync({ [`${baseName()}.glb`]: new Uint8Array(buf), 'info.txt': strToU8(infoText(`GLB는 Y-up 좌표계로 저장됨(뷰어 표준).\n지형 바탕: ${bases.map(b => '지형_' + (BASE_NAME[b] || b)).join(', ')}\n뷰어의 모델 목록(Meshes)에서 지형을 하나만 켜 두고 나머지는 끄세요. 여러 개를 함께 켜면 겹쳐서 얼룩져 보입니다.`)) }, { level: 6 });
     busy(); await saveFile(`${baseName()}_glb_${stamp()}.zip`, new Blob([z]));
   }); } catch (e) { console.error(e); busy('GLB 실패: ' + e.message, 1); }
+  finally {
+    for (const m of extra) { root.remove(m); m.material.map.dispose(); m.material.dispose(); }
+    for (const [o, col, vc] of restore) { o.geometry.setAttribute('color', col); o.material.vertexColors = vc; o.material.needsUpdate = true; }
+    if (S.terrain) S.terrain.visible = true;
+  }
 };
 $('#xobj').onclick = async () => {
   busy('OBJ 만드는 중…'); await tick();
