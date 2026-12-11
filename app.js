@@ -18,7 +18,7 @@ for (const sl of document.querySelectorAll('.sl')) {
   const show = () => o.textContent = r.value; show(); r.addEventListener('input', show);
 }
 // ---------- 화면 스타일 (밝게·어둡게·지도형) ----------
-const SCENE_BG = { light: '#e9ede9', dark: '#2b3036', map: '#eaeef5' };
+const SCENE_BG = { light: '#e9ede9', dark: '#2b3036' };
 function setUI(t) {
   if (!SCENE_BG[t]) t = 'light';
   document.documentElement.dataset.ui = t;
@@ -90,9 +90,6 @@ function resize() {
   const w = cv.clientWidth, h = cv.clientHeight; if (!w || !h) return;
   renderer.setSize(w, h, false); composer.setSize(w, h); gtao.setSize(w, h);
   cam.aspect = w / h;
-  // 지도형: 왼쪽 떠 있는 메뉴만큼 화면 중심을 오른쪽으로 옮겨 지형이 메뉴에 가리지 않게
-  const off = document.documentElement.dataset.ui === 'map' && w > 760 && !S.vpOn ? Math.min(190, w * 0.18) : 0;
-  if (off) cam.setViewOffset(w, h, -off, 0, w, h); else cam.clearViewOffset();
   cam.updateProjectionMatrix();
 }
 new ResizeObserver(resize).observe(cv);
@@ -164,7 +161,7 @@ async function addFiles(list) {
 function makeZone(name, ents) {
   let rings = ents.filter(e => e.type === 'POLY' && e.closed && e.pts.length >= 3).map(e => C.cleanRing(e.pts));
   if (!rings.length) rings = ents.filter(e => e.type === 'POLY' && e.pts.length >= 4).map(e => C.cleanRing(e.pts));
-  return zoneFromRings(name, rings, null);
+  const z = zoneFromRings(name, rings, null); z.ents = ents; return z;
 }
 // 도엽번호의 경위도 위치와 도면 좌표를 견줘 GRS80(5186 등)인지 베셀(5174 등)인지 고름
 function topoEPSG(t) {
@@ -196,7 +193,8 @@ function shpToZone(name, shpB, dbfB, prj) {
     else if (g.type === 'MultiLineString') for (const l of g.coordinates) if (l.length >= 4) rings.push(C.cleanRing(l));
   }
   if (!rings.length) throw new Error(name + ': 면(폴리곤) 자료가 없습니다');
-  return zoneFromRings(name, rings.map(r => r.map(p => [p[0], p[1]])), prj ? 4326 : null);
+  const z = zoneFromRings(name, rings.map(r => r.map(p => [p[0], p[1]])), prj ? 4326 : null);
+  z.shpData = { shp: toAB(shpB), dbf: toAB(dbfB), prj }; return z;
 }
 function isZoneShp(name, nrec) { return !BLDG_RE.test(name) && (ZONE_RE.test(name) || nrec <= 30); }
 
@@ -215,13 +213,39 @@ function scanLayers() {
 
 function renderFiles() {
   const rows = [];
-  S.topo.forEach((t, i) => rows.push(`<div class="file"><span>${esc(t.name)}</span><span class="tag">지형도${t.sheet ? ' ' + esc(t.sheet.id) : ''}</span><button class="x" data-k="topo" data-i="${i}" aria-label="빼기">✕</button></div>`));
-  S.zones.forEach((z, i) => rows.push(`<div class="file"><span>${esc(z.name)}</span><span class="tag pk">구역계</span><button class="x" data-k="zones" data-i="${i}" aria-label="빼기">✕</button></div>`));
+  const sel = (k, i, cur, opts) => `<select class="role" data-k="${k}" data-i="${i}" aria-label="파일 종류">${opts.map(o => `<option${o === cur ? ' selected' : ''}>${o}</option>`).join('')}</select>`;
+  S.topo.forEach((t, i) => rows.push(`<div class="file"><span title="${esc(t.name)}">${esc(t.name)}</span>${sel('topo', i, '지형도', ['지형도', '구역계'])}<button class="x" data-k="topo" data-i="${i}" aria-label="빼기">✕</button></div>`));
+  S.zones.forEach((z, i) => rows.push(`<div class="file"><span title="${esc(z.name)}">${esc(z.name)}</span>${sel('zones', i, '구역계', z.shpData ? ['구역계', '건물정보'] : z.ents ? ['구역계', '지형도'] : ['구역계'])}<button class="x" data-k="zones" data-i="${i}" aria-label="빼기">✕</button></div>`));
   S.orthos.forEach((o, i) => rows.push(`<div class="file"><span>${esc(o.name)}</span><span class="tag">영상${S.world[o.base] ? '+TFW' : ''}</span><button class="x" data-k="orthos" data-i="${i}" aria-label="빼기">✕</button></div>`));
-  if (S.shpName) rows.push(`<div class="file"><span>${esc(S.shpName)}</span><span class="tag">건물 SHP</span><button class="x" data-k="shp" aria-label="빼기">✕</button></div>`);
+  if (S.shpName) rows.push(`<div class="file"><span title="${esc(S.shpName)}">${esc(S.shpName)}</span>${sel('shp', 0, '건물정보', ['건물정보', '구역계'])}<button class="x" data-k="shp" aria-label="빼기">✕</button></div>`);
   $('#files').innerHTML = rows.join('');
   $('#s-load').textContent = S.topo.length ? `도엽 ${S.topo.length}장` : '';
 }
+const toAB = u => u ? (u instanceof ArrayBuffer ? u : u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength)) : null;
+// 자동 분류가 틀렸을 때 파일 종류를 직접 바꿈
+$('#files').addEventListener('change', async e => {
+  const s = e.target.closest('select.role'); if (!s) return;
+  const k = s.dataset.k, i = +s.dataset.i, to = s.value; let topoChanged = false, bldChanged = false;
+  try {
+    if (k === 'topo' && to === '구역계') { const t = S.topo.splice(i, 1)[0]; S.zones.push(makeZone(t.name, t.ents)); topoChanged = true; }
+    else if (k === 'zones' && to === '지형도') { const z = S.zones.splice(i, 1)[0]; S.topo.push({ name: z.name, ents: z.ents, sheet: C.sheetInfo(z.name) }); topoChanged = true; }
+    else if (k === 'zones' && to === '건물정보') { const z = S.zones.splice(i, 1)[0]; S.shpZip = null; S.shpParts = { ...z.shpData }; S.shpName = z.name; bldChanged = true; }
+    else if (k === 'shp' && to === '구역계') {
+      let shp, dbf, prj;
+      if (S.shpZip) { const files = unzipSync(new Uint8Array(S.shpZip)), get = x => { const n = Object.keys(files).find(q => q.toLowerCase().endsWith('.' + x)); return n ? files[n] : null; }; shp = get('shp'); dbf = get('dbf'); const p = get('prj'); prj = p ? new TextDecoder().decode(p) : null; }
+      else ({ shp, dbf, prj } = S.shpParts);
+      S.zones.push(shpToZone(S.shpName, toAB(shp), dbf, prj));
+      S.shpZip = null; S.shpParts = {}; S.shpName = ''; S.shpIdx = null; $('#shpbox').hidden = true; bldChanged = true;
+    } else return;
+  } catch (err) { console.error(err); busy('바꾸지 못했습니다: ' + err.message, 1); setTimeout(() => busy(), 3000); renderFiles(); return; }
+  if (topoChanged) { scanLayers(); $('#build').disabled = !S.topo.length; }
+  renderFiles(); renderZones();
+  if (S.built) {
+    if (bldChanged) { if (S.shpName) { busy('건물 SHP 읽는 중…'); await tick(); await loadShp(); busy(); } buildBuildings(); }
+    prepZones(); buildWalls(); drawTexture(); drawAnMarker();
+    if (topoChanged) { busy('지형도가 바뀌었습니다. [3D 만들기]를 다시 누르세요.', 1); setTimeout(() => busy(), 4000); $('#d-load').open = true; }
+  }
+});
 $('#files').onclick = async e => {
   const b = e.target.closest('.x'); if (!b) return;
   const k = b.dataset.k;
@@ -295,7 +319,7 @@ async function build() {
     S.o = [Math.round((D.bbox[0] + D.bbox[2]) / 20) * 10, Math.round((D.bbox[1] + D.bbox[3]) / 20) * 10];
     S.ll = proj4(C.PROJ[S.epsg], C.PROJ[4326], [S.o[0], S.o[1]]);
     busy('음영·표고·경사 계산 중…'); await tick();
-    makeRasters(); setupTexture(); S.natC = null; S.farm = null; S.vs = null; S.vp = null; drawVPMarker && drawVPMarker();
+    makeRasters(); setupTexture(); S.natC = null; S.canC = null; S.farm = null; S.vs = null; S.vp = null; drawVPMarker && drawVPMarker();
     busy('지형 메시 만드는 중…'); await tick();
     buildTerrain();
     if (S.orthos.length) { busy('항공사진 맞추는 중…'); await tick(); await loadOrthos(); if (S.orC) $('#base').value = 'ortho'; }
@@ -304,7 +328,7 @@ async function build() {
     busy('건물 세우는 중…'); await tick();
     buildBuildings(); initAnalysis(); drawTexture(); buildWalls();
     frameCamera(); updateSun();
-    S.built = true; $('#empty').hidden = true; renderShow(); drawAnMarker();
+    S.built = true; $('#empty').hidden = true; $('#birdbtn').disabled = false; renderShow(); drawAnMarker(); if ($('#bwater').checked || $('#btree').value) refreshDeco();
     for (const id of ['#satbtn', '#vpbtn', '#vwbtn', '#rebuild', '#secbtn', '#shotbtn', '#x3dm', '#xdae', '#xglb', '#xobj', '#xtex']) $(id).disabled = false;
     info(); busy();
     $('#d-load').open = false; $('#d-terr').open = true;
@@ -392,6 +416,7 @@ function buildTerrain() {
   const m = new THREE.MeshStandardMaterial({ map: S.ctex, roughness: 0.95, metalness: 0, name: '지형' });
   S.terrain = new THREE.Mesh(g, m); S.terrain.name = '지형'; S.terrain.receiveShadow = true; S.terrain.castShadow = true;
   root.add(S.terrain);
+  if (S.tctx && $('#btree').value === 'tex' && ['natural', 'white'].includes($('#base').value)) applyCanopyNormal(true);
 }
 // 내보낼 때 지형 정밀도 바꾸기 (끝나면 원래대로)
 const LOD = { full: 0, mid: 6e5, light: 2.5e5 };
@@ -732,9 +757,12 @@ function drawTexture() {
   else if (mode === 'natural') {
     if (!S.natC) makeNatural();
     g.drawImage(S.natC, ddx, ddy, dw, dh);
-    for (const [r, k] of farmPolys()) { g.fillStyle = k === 'a' ? 'rgba(146,168,92,.92)' : 'rgba(170,152,104,.92)'; g.beginPath(); r.forEach((p, i) => { const [x, y] = W2C(p[0], p[1]); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.closePath(); g.fill(); g.strokeStyle = 'rgba(90,100,60,.5)'; g.lineWidth = Math.max(1, 0.6 * ppm); g.stroke(); }
+    for (const [r, k] of farmPolys()) { g.fillStyle = k === 'a' ? 'rgba(132,166,86,.92)' : 'rgba(168,166,108,.92)'; g.beginPath(); r.forEach((p, i) => { const [x, y] = W2C(p[0], p[1]); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.closePath(); g.fill(); g.strokeStyle = 'rgba(90,100,60,.5)'; g.lineWidth = Math.max(1, 0.6 * ppm); g.stroke(); }
   }
   const nat = mode === 'natural';
+  const canopy = ($('#btree').value === 'tex' || $('#btree').value === 'model') && (mode === 'natural' || mode === 'white');
+  if (canopy) g.drawImage(makeCanopy(), 0, 0);
+  applyCanopyNormal(canopy && $('#btree').value === 'tex');
   const hs = +$('#hs').value;
   if (hs > 0) { g.globalCompositeOperation = 'multiply'; g.globalAlpha = ortho || nat ? hs * 0.6 : hs; g.drawImage(S.hsC, ddx, ddy, dw, dh); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1; }
   const path = (pts, close) => { g.beginPath(); pts.forEach((p, k) => { const [x, y] = W2C(p[0], p[1]); k ? g.lineTo(x, y) : g.moveTo(x, y); }); if (close) g.closePath(); };
@@ -742,11 +770,12 @@ function drawTexture() {
   const each = (cat, fn) => { for (const e of S.ents) if (S.cats[e.layer] === cat && e.type === 'POLY') fn(e); };
   g.lineJoin = g.lineCap = 'round';
   if ($('#o-veg').checked) { g.strokeStyle = 'rgba(60,105,55,.45)'; g.lineWidth = lw(0.6); each('veg', e => { path(e.pts, e.closed); g.stroke(); }); }
-  if ($('#o-water').checked) {
+  const photo = ortho;   // 항공사진·위성 위에는 도로·하천 선을 그리지 않음 (사진에 이미 보이고 흰 선으로 남음)
+  if ($('#o-water').checked && !photo) {
     g.fillStyle = ortho ? 'rgba(70,140,200,.35)' : nat ? '#4a7f9e' : '#9cc9ec'; each('water', e => { if (e.closed) { path(e.pts, 1); g.fill(); } });
-    g.strokeStyle = nat ? '#3f7393' : '#3d85c6'; g.lineWidth = lw(nat ? 2 : 1); each('waterLine', e => { path(e.pts, e.closed); g.stroke(); });
+    g.strokeStyle = nat ? 'rgba(52,96,110,.55)' : '#3d85c6'; g.lineWidth = lw(nat ? 1 : 1); each('waterLine', e => { path(e.pts, e.closed); g.stroke(); });
   }
-  if ($('#o-road').checked) {
+  if ($('#o-road').checked && !photo) {
     g.fillStyle = ortho ? 'rgba(220,220,220,.35)' : nat ? '#a9a8a2' : '#d3d3d0'; each('roadArea', e => { if (e.closed) { path(e.pts, 1); g.fill(); } });
     g.strokeStyle = ortho ? 'rgba(235,235,235,.75)' : nat ? '#b9b8b2' : '#7b7b78'; g.lineWidth = lw(nat ? 2.5 : 0.9); each('road', e => { path(e.pts, e.closed); g.stroke(); });
   }
@@ -942,6 +971,124 @@ function applyLook() {
 }
 for (const id of ['#hq', '#expo', '#contr', '#satu', '#fog', '#ao', '#vig']) $(id).addEventListener('input', applyLook);
 applyLook();
+
+
+// ---------- 조감도 꾸미기: 물 색감 · 나무 ----------
+const deco = new THREE.Group(); scene.add(deco);   // 화면 꾸미기용 (모델 파일로는 내보내지 않음)
+S.water = null; S.trees = null;
+function maskCanvas(scale, paint) {   // 지형 범위를 덮는 흑백 판. paint(g, P)로 칠함
+  const D = S.dem, [x0, y0, x1, y1] = D.bbox, W = Math.ceil((x1 - x0) * scale), H = Math.ceil((y1 - y0) * scale);
+  const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d');
+  const P = (pts, close) => { g.beginPath(); pts.forEach((p, k) => { const x = (p[0] - x0) * scale, y = (y1 - p[1]) * scale; k ? g.lineTo(x, y) : g.moveTo(x, y); }); if (close) g.closePath(); };
+  paint(g, P, scale); return c;
+}
+const eachCat = (cat, fn) => { for (const e of S.ents) if (S.cats[e.layer] === cat && e.type === 'POLY') fn(e); };
+let rippleTex = null;
+function makeRipple() {
+  if (rippleTex) return rippleTex;
+  const n = 256, c = document.createElement('canvas'); c.width = c.height = n; const g = c.getContext('2d'), id = g.createImageData(n, n);
+  const h = (x, y) => Math.sin(x * 0.21 + Math.sin(y * 0.13) * 2) * 0.5 + Math.sin(y * 0.27 + x * 0.05) * 0.35 + Math.sin((x + y) * 0.41) * 0.15;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const dx = h(x + 1, y) - h(x - 1, y), dy = h(x, y + 1) - h(x, y - 1), p = (y * n + x) * 4; id.data[p] = 128 + dx * 60; id.data[p + 1] = 128 + dy * 60; id.data[p + 2] = 255; id.data[p + 3] = 255; }
+  g.putImageData(id, 0, 0); rippleTex = new THREE.CanvasTexture(c); rippleTex.wrapS = rippleTex.wrapT = THREE.RepeatWrapping; return rippleTex;
+}
+let envTex = null;
+function skyEnv() {
+  if (envTex) return envTex;
+  const pm = new THREE.PMREMGenerator(renderer), es = new THREE.Scene(), s2 = new Sky(); s2.scale.setScalar(1000); es.add(s2);
+  Object.assign(s2.material.uniforms, { turbidity: { value: 4 }, rayleigh: { value: 1.6 }, mieCoefficient: { value: 0.004 }, mieDirectionalG: { value: 0.8 } });
+  s2.material.uniforms.sunPosition.value.set(-0.5, -0.6, 0.6);
+  envTex = pm.fromScene(es).texture; pm.dispose(); return envTex;
+}
+function buildWater() {
+  if (S.water) { deco.remove(S.water); S.water.material.alphaMap?.dispose(); S.water.material.dispose(); S.water = null; }
+  if (!$('#bwater').checked || !S.terrain) return 0;
+  let n = 0;
+  const mc = maskCanvas(S.ppm, (g, P, sc) => {
+    g.fillStyle = '#000'; g.fillRect(0, 0, g.canvas.width, g.canvas.height); g.fillStyle = g.strokeStyle = '#fff'; g.lineJoin = g.lineCap = 'round';
+    eachCat('water', e => { if (e.closed) { P(e.pts, 1); g.fill(); n++; } });
+  });
+  if (!n) return 0;
+  const am = new THREE.CanvasTexture(mc); am.colorSpace = THREE.NoColorSpace;
+  const rp = makeRipple().clone(); rp.needsUpdate = true; rp.repeat.set(S.dem.nx * S.dem.cell / 18, S.dem.ny * S.dem.cell / 18);
+  const m = new THREE.MeshStandardMaterial({ color: '#2f6f88', roughness: 0.08, metalness: 0.15, transparent: true, opacity: 0.92, alphaMap: am, normalMap: rp, normalScale: new THREE.Vector2(0.35, 0.35), envMap: skyEnv(), envMapIntensity: 1.1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, depthWrite: false, name: '수면' });
+  S.water = new THREE.Mesh(S.terrain.geometry, m); S.water.renderOrder = 2; S.water.receiveShadow = true; deco.add(S.water);
+  return n;
+}
+function buildTrees() {
+  if (S.trees) { for (const o of S.trees) { deco.remove(o); o.geometry.dispose(); o.material.dispose(); } S.trees = null; }
+  if ($('#btree').value !== '3d' || !S.dem) return 0;
+  const D = S.dem, ex = +$('#exag').value, sc = 0.5;   // 2 m 판
+  // 나무를 심지 않을 곳: 물·도로·건물·논밭
+  const mc = maskCanvas(sc, (g, P, s) => {
+    g.fillStyle = '#fff'; g.fillRect(0, 0, g.canvas.width, g.canvas.height); g.fillStyle = g.strokeStyle = '#000'; g.lineJoin = g.lineCap = 'round';
+    eachCat('water', e => { if (e.closed) { P(e.pts, 1); g.fill(); } });
+    g.lineWidth = 8 * s; eachCat('waterLine', e => { P(e.pts, e.closed); g.stroke(); });
+    eachCat('roadArea', e => { if (e.closed) { P(e.pts, 1); g.fill(); } });
+    g.lineWidth = 9 * s; eachCat('road', e => { P(e.pts, e.closed); g.stroke(); });
+    g.lineWidth = 6 * s; for (const [r] of S.tops || []) { P(r, 1); g.fill(); g.stroke(); }
+    for (const [r] of farmPolys()) { P(r, 1); g.fill(); }
+  });
+  const md = mc.getContext('2d').getImageData(0, 0, mc.width, mc.height).data, MW = mc.width;
+  const [bx0, , , by1] = D.bbox;
+  const ok = (x, y) => { const i = Math.floor((x - bx0) * sc), j = Math.floor((by1 - y) * sc); return i >= 0 && j >= 0 && i < MW && j < mc.height && md[(j * MW + i) * 4] > 128; };
+  let sp = +$('#bdens').value; const area = (D.nx * D.cell) * (D.ny * D.cell);
+  if (area / (sp * sp) > 400000) sp = Math.sqrt(area / 400000);
+  let seed = 12345; const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+  const lowZ = D.zmin + (D.zmax - D.zmin) * 0.22, pts = [];
+  for (let y = D.y0; y < D.y0 + (D.ny - 1) * D.cell; y += sp) for (let x = D.x0; x < D.x0 + (D.nx - 1) * D.cell; x += sp) {
+    const px = x + (rnd() - 0.5) * sp * 0.9, py = y + (rnd() - 0.5) * sp * 0.9;
+    const z = C.sampleDEM(D, px, py); if (z !== z || !ok(px, py)) continue;
+    const zx = C.sampleDEM(D, px + 3, py), zy = C.sampleDEM(D, px, py + 3); if (zx !== zx || zy !== zy) continue;
+    const sl = Math.atan(Math.hypot(zx - z, zy - z) / 3) * 180 / Math.PI;
+    if (sl < 5 && z < lowZ + (D.zmax - D.zmin) * 0.05) continue;   // 낮고 평평한 곳(마을·들)은 비움
+    if (rnd() < 0.12) continue;
+    pts.push([px, py, z]);
+    if (pts.length >= 150000) break;
+  }
+  const con = new THREE.ConeGeometry(1, 1, 7); con.translate(0, 0.5, 0); con.rotateX(Math.PI / 2);
+  const brd = new THREE.IcosahedronGeometry(1, 1); brd.scale(1, 1, 0.85); brd.translate(0, 0, 0.55);
+  const trk = new THREE.CylinderGeometry(0.12, 0.16, 1, 5); trk.translate(0, 0.5, 0); trk.rotateX(Math.PI / 2);
+  const conP = [], brdP = [];
+  for (const p of pts) (rnd() < 0.55 ? conP : brdP).push([...p, 7 + rnd() * 8, rnd()]);
+  const mk = (geo, list, color, kind) => {
+    const m = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, flatShading: true }), list.length);
+    const M = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), t = new THREE.Vector3(), c = new THREE.Color();
+    list.forEach(([x, y, z, h, r], i) => {
+      if (kind === 'trunk') { s.set(h * 0.06, h * 0.06, h * 0.45); t.set(x - S.o[0], y - S.o[1], z * ex - 0.3); }
+      else if (kind === 'con') { s.set(h * 0.28, h * 0.28, h * 0.8); t.set(x - S.o[0], y - S.o[1], z * ex + h * 0.22); }
+      else { s.set(h * 0.36, h * 0.36, h * 0.5); t.set(x - S.o[0], y - S.o[1], z * ex + h * 0.4); }
+      q.setFromAxisAngle(new THREE.Vector3(0, 0, 1), r * 6.28); M.compose(t, q, s); m.setMatrixAt(i, M);
+      if (kind === 'trunk') c.set('#5b4532'); else { c.set(color); c.offsetHSL((r - 0.5) * 0.05, (r - 0.5) * 0.15, (r - 0.5) * 0.12); }
+      m.setColorAt(i, c);
+    });
+    m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; deco.add(m); return m;
+  };
+  S.trees = [mk(con, conP, '#2f5a33', 'con'), mk(brd, brdP, '#4f7a3a', 'brd'), mk(trk, [...conP, ...brdP], '#5b4532', 'trunk')];
+  return pts.length;
+}
+function refreshDeco() {
+  const w = buildWater(), t = buildTrees();
+  $('#binfo').textContent = [$('#bwater').checked ? (w ? `수면 ${fmt(w)}곳` : '물 자료가 없습니다') : '', $('#btree').value === '3d' ? `나무 ${fmt(t)}그루` : $('#btree').value ? '숲 표현 켜짐' : ''].filter(Boolean).join(' · ');
+  renderShow();
+}
+$('#bwater').onchange = () => { buildWater(); refreshInfoOnly(); renderShow(); };
+$('#btree').onchange = () => { busy('나무 입히는 중…'); setTimeout(() => { buildTrees(); drawTexture(); refreshInfoOnly(); renderShow(); busy(); }, 30); };
+$('#bdens').onchange = () => { S.canC = null; if ($('#btree').value) $('#btree').onchange(); };
+function refreshInfoOnly() {
+  const t = S.trees ? S.trees[2].count : 0;
+  $('#binfo').textContent = [$('#bwater').checked ? (S.water ? '수면 켜짐' : '물 자료가 없습니다') : '', $('#btree').value === '3d' ? `나무 ${fmt(t)}그루` : $('#btree').value ? '숲 표현 켜짐' : ''].filter(Boolean).join(' · ');
+}
+$('#exag').addEventListener('change', () => { if (S.built && ($('#btree').value === '3d' || $('#bwater').checked)) setTimeout(refreshDeco, 50); });
+$('#birdbtn').onclick = () => {
+  busy('조감도로 바꾸는 중…');
+  setTimeout(() => {
+    if ($('#base').value !== 'ortho') { $('#base').value = 'natural'; $('#base').dispatchEvent(new Event('change')); }
+    const set = (id, v) => { $(id).value = v; $(id).dispatchEvent(new Event('input')); };
+    set('#saz', 215); set('#sel', 38); set('#expo', 1.05); set('#contr', 1.1); set('#satu', 1.15); set('#fog', 0.15); set('#ao', 0.6); set('#vig', 0.18);
+    $('#hq').checked = true; $('#hq').dispatchEvent(new Event('input'));
+    $('#bwater').checked = true; $('#btree').value = 'tex'; set('#hs', 0.8); refreshDeco(); drawTexture(); busy();
+  }, 30);
+};
 
 // ---------- 지형 위 좌표 (광선 행진) ----------
 const rc = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -1236,6 +1383,79 @@ function computeVS() {
 }
 
 // ---------- 자연색 지형 (도면 자료로 생성) ----------
+
+// 숲 질감: 산림 자리에 나무 머리(수관)를 촘촘히 찍어 위에서 본 숲처럼 보이게 함
+function canopyMask(Wc, Hc, sc) {
+  const D = S.dem, [x0, , , y1] = D.bbox;
+  // 1) 지형 기준: 낮고 평평한 곳(마을·들)은 뺌
+  const dc = document.createElement('canvas'); dc.width = D.nx; dc.height = D.ny; const dg = dc.getContext('2d'), im = dg.createImageData(D.nx, D.ny);
+  const lowZ = D.zmin + (D.zmax - D.zmin) * 0.22;
+  for (let j = 0; j < D.ny; j++) for (let i = 0; i < D.nx; i++) {
+    const k = j * D.nx + i, v = D.z[k]; if (v !== v) continue;
+    const zx = D.z[k + (i < D.nx - 1 ? 1 : -1)], zy = D.z[k + (j < D.ny - 1 ? D.nx : -D.nx)];
+    const sl = Math.atan(Math.hypot((zx - v) / D.cell, (zy - v) / D.cell)) * 180 / Math.PI;
+    const flatLow = Math.max(0, Math.min(1, (7 - sl) / 4)) * Math.max(0, Math.min(1, (lowZ + (D.zmax - D.zmin) * 0.06 - v) / ((D.zmax - D.zmin) * 0.06)));
+    im.data[((D.ny - 1 - j) * D.nx + i) * 4 + 3] = 255 * (1 - flatLow);
+  }
+  dg.putImageData(im, 0, 0);
+  const mc = document.createElement('canvas'); mc.width = Wc; mc.height = Hc; const g = mc.getContext('2d');
+  g.imageSmoothingEnabled = true; g.drawImage(dc, -0.5 * D.cell * sc, (D.bbox[3] - (D.y0 + (D.ny - 0.5) * D.cell)) * sc, D.nx * D.cell * sc, D.ny * D.cell * sc);
+  // 2) 물·도로·건물·논밭 자리를 지움
+  g.globalCompositeOperation = 'destination-out'; g.fillStyle = g.strokeStyle = '#000'; g.lineJoin = g.lineCap = 'round';
+  const P = (pts, close) => { g.beginPath(); pts.forEach((p, k) => { const x = (p[0] - x0) * sc, y = (y1 - p[1]) * sc; k ? g.lineTo(x, y) : g.moveTo(x, y); }); if (close) g.closePath(); };
+  eachCat('water', e => { if (e.closed) { P(e.pts, 1); g.fill(); } });
+  eachCat('roadArea', e => { if (e.closed) { P(e.pts, 1); g.fill(); } });
+  g.lineWidth = 7 * sc; eachCat('road', e => { P(e.pts, e.closed); g.stroke(); });
+  g.lineWidth = 5 * sc; for (const [r] of S.tops || []) { P(r, 1); g.fill(); g.stroke(); }
+  for (const [r] of farmPolys()) { P(r, 1); g.fill(); }
+  return mc;
+}
+function makeCanopy() {
+  const style = $('#btree').value;
+  if (S.canC && S.canStyle === style) return S.canC;
+  const W = S.tw, H = S.th, ppm = S.ppm, c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d');
+  const hash = (i, j) => { let h = (i * 374761393 + j * 668265263) ^ 0x5bd1e995; h = (h ^ (h >>> 13)) * 1274126177; return ((h ^ (h >>> 16)) >>> 0) / 4294967295; };
+  const vn = (x, y) => { const i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, s = t => t * t * (3 - 2 * t); const a = hash(i, j), b = hash(i + 1, j), cc = hash(i, j + 1), d = hash(i + 1, j + 1); return a + (b - a) * s(u) + (cc - a) * s(v) + (a - b - cc + d) * s(u) * s(v); };
+  // 잔잔한 색 얼룩 (넓은 숲 덩어리 차이) — 작은 판에 그려 늘림
+  const sw = Math.ceil(W / 4), sh = Math.ceil(H / 4), sc2 = document.createElement('canvas'); sc2.width = sw; sc2.height = sh;
+  const sg = sc2.getContext('2d'), im = sg.createImageData(sw, sh), m4 = 4 / ppm;   // m per small px
+  const base = style === 'model' ? [96, 140, 78] : [62, 98, 52], amp = style === 'model' ? 10 : 22;
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+    const X = x * m4, Y = y * m4, n = 0.55 * vn(X / 60, Y / 60) + 0.3 * vn(X / 22, Y / 22) + 0.15 * vn(X / 8, Y / 8) - 0.5, p = (y * sw + x) * 4;
+    im.data[p] = base[0] + n * amp * 0.8; im.data[p + 1] = base[1] + n * amp; im.data[p + 2] = base[2] + n * amp * 0.5; im.data[p + 3] = 255;
+  }
+  sg.putImageData(im, 0, 0); g.imageSmoothingEnabled = true; g.drawImage(sc2, 0, 0, W, H);
+  if (style === 'tex' && ppm > 0.6) {
+    // 아주 잔 결: 낮은 대비의 작은 점 (멀리서는 매끈, 가까이서만 숲 결)
+    let seed = 7; const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+    const r = Math.max(0.8, 1.6 * ppm), n = Math.min(700000, Math.round(W * H / (r * r * 3.2)));
+    for (let k = 0; k < n; k++) { const v = rnd(); g.fillStyle = v < 0.5 ? `rgba(28,52,24,${0.10 + v * 0.12})` : `rgba(150,190,110,${0.04 + (v - 0.5) * 0.1})`; g.beginPath(); g.arc(rnd() * W, rnd() * H, r * (0.6 + rnd() * 0.6), 0, 6.29); g.fill(); }
+  }
+  g.globalCompositeOperation = 'destination-in'; g.drawImage(canopyMask(W, H, ppm), 0, 0);
+  S.canC = c; S.canStyle = style; S.canN = null; return c;
+}
+// 숲 질감의 오돌토돌함을 빛에 반응하게 하는 노멀맵
+function canopyNormal() {
+  if (S.canN) return S.canN;
+  const src = makeCanopy(), k = Math.min(1, 2048 / Math.max(src.width, src.height)), W = Math.round(src.width * k), H = Math.round(src.height * k);
+  const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d'); g.drawImage(src, 0, 0, W, H);
+  const d = g.getImageData(0, 0, W, H).data, hgt = new Float32Array(W * H), out = g.createImageData(W, H);
+  for (let i = 0; i < W * H; i++) hgt[i] = (d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11) / 255 * (d[i * 4 + 3] / 255);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, dx = hgt[y * W + Math.min(W - 1, x + 1)] - hgt[y * W + Math.max(0, x - 1)], dy = hgt[Math.min(H - 1, y + 1) * W + x] - hgt[Math.max(0, y - 1) * W + x];
+    const nx = -dx * 3, ny = dy * 3, nz = 1, l = Math.hypot(nx, ny, nz);
+    out.data[i * 4] = (nx / l * 0.5 + 0.5) * 255; out.data[i * 4 + 1] = (ny / l * 0.5 + 0.5) * 255; out.data[i * 4 + 2] = (nz / l * 0.5 + 0.5) * 255; out.data[i * 4 + 3] = 255;
+  }
+  g.putImageData(out, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.NoColorSpace; t.anisotropy = 4;
+  return S.canN = t;
+}
+function applyCanopyNormal(on) {
+  if (!S.terrain) return;
+  const m = S.terrain.material, want = on ? canopyNormal() : null;
+  if (m.normalMap !== want) { m.normalMap = want; m.normalScale = new THREE.Vector2(0.35, -0.35); m.needsUpdate = true; }
+}
+
 function makeNatural() {
   const D = S.dem, { nx, ny, z, cell } = D;
   const c = document.createElement('canvas'); c.width = nx; c.height = ny;
@@ -1250,7 +1470,7 @@ function makeNatural() {
     const sl = Math.atan(Math.hypot(gz(i + 1, j) - gz(i - 1, j), gz(i, j + 1) - gz(i, j - 1)) / (2 * cell)) * 180 / Math.PI;
     const n = noise(i * cell / 2, j * cell / 2), low = Math.max(0, Math.min(1, (D.zmin + (D.zmax - D.zmin) * 0.22 - v) / ((D.zmax - D.zmin) * 0.12)));
     const open = Math.max(0, Math.min(1, (6 - sl) / 5)) * low;
-    const fr = [34 + 40 * n, 58 + 48 * n, 30 + 26 * n], fd = [150 + 25 * n, 150 + 20 * n, 100 + 15 * n];
+    const fr = [38 + 30 * n, 72 + 46 * n, 30 + 18 * n], fd = [140 + 22 * n, 152 + 20 * n, 98 + 14 * n];
     for (let q = 0; q < 3; q++) id.data[p + q] = fr[q] * (1 - open) + fd[q] * open;
     id.data[p + 3] = 255;
   }
@@ -1498,7 +1718,7 @@ function renderShow() {
     `<span class="hint" style="margin-top:4px">최고·최저점</span>` +
     (S.zones.some(z => z.rings?.length) ? `<label class="chk"><input type="checkbox" data-s="pkZone" ${S.show.pkZone ? 'checked' : ''}>구역계 안</label>` : '') +
     `<label class="chk"><input type="checkbox" data-s="pkAll" ${S.show.pkAll ? 'checked' : ''}>도엽 전체</label>` +
-    `<span class="hint" style="margin-top:4px">기타</span><label class="chk"><input type="checkbox" data-s="bld" ${$('#o-bld').checked ? 'checked' : ''}>건물</label><label class="chk"><input type="checkbox" data-s="cont" ${$('#o-cont').checked ? 'checked' : ''}>등고선</label>`;
+    `<span class="hint" style="margin-top:4px">기타</span><label class="chk"><input type="checkbox" data-s="bld" ${$('#o-bld').checked ? 'checked' : ''}>건물</label>` + (S.trees ? `<label class="chk"><input type="checkbox" data-s="tree" ${deco.visible && S.trees[0].visible ? 'checked' : ''}>나무</label>` : '') + (S.water ? `<label class="chk"><input type="checkbox" data-s="water" ${S.water.visible ? 'checked' : ''}>수면</label>` : '') + `<label class="chk"><input type="checkbox" data-s="cont" ${$('#o-cont').checked ? 'checked' : ''}>등고선</label>`;
 }
 if (innerWidth < 760) { $('#lybody').hidden = true; $('#lyhead span').textContent = '▾'; }
 $('#lyhead').onclick = () => { const b = $('#lybody'), h = !b.hidden; b.hidden = h; $('#lyhead span').textContent = h ? '▾' : '▴'; };
@@ -1508,6 +1728,8 @@ $('#lybody').addEventListener('change', ev => {
   if (k === 'wall') { $('#wall').checked = t.checked; buildWalls(); }
   else if (k === 'bld') { $('#o-bld').checked = t.checked; $('#o-bld').onchange(); }
   else if (k === 'cont') { $('#o-cont').checked = t.checked; drawTexture(); }
+  else if (k === 'tree') { for (const o of S.trees || []) o.visible = t.checked; }
+  else if (k === 'water') { if (S.water) S.water.visible = t.checked; }
   else if (k === 'diff') { S.show.diff = t.checked; drawTexture(); }
   else { S.show[k] = t.checked; drawAnMarker(); }
 });
@@ -1550,8 +1772,21 @@ $('#ancell').addEventListener('input', anCount);
 $('#anarea').addEventListener('focus', anAreaOpts);
 $('#anarea').addEventListener('mousedown', anAreaOpts);
 $('#exag').addEventListener('change', drawAnMarker);
-$('#anel').onclick = () => { $('#base').value = 'elev'; drawTexture(); };
-$('#ansl').onclick = () => { $('#base').value = 'slope'; drawTexture(); };
+// 표고·경사 보기: 한 번 누르면 켜고, 다시 누르면 원래 바탕으로
+function anToggle(m) {
+  const cur = $('#base').value;
+  if (cur === m) $('#base').value = S.baseBefore && S.baseBefore !== m ? S.baseBefore : 'white';
+  else { if (cur !== 'elev' && cur !== 'slope') S.baseBefore = cur; $('#base').value = m; }
+  drawTexture(); anLabels();
+}
+function anLabels() {
+  const m = $('#base').value;
+  $('#anel').textContent = m === 'elev' ? '표고 끄기' : '표고 보기'; $('#anel').classList.toggle('pri', m === 'elev');
+  $('#ansl').textContent = m === 'slope' ? '경사 끄기' : '경사 보기'; $('#ansl').classList.toggle('pri', m === 'slope');
+}
+$('#anel').onclick = () => anToggle('elev');
+$('#ansl').onclick = () => anToggle('slope');
+$('#base').addEventListener('change', () => { const m = $('#base').value; if (m !== 'elev' && m !== 'slope') S.baseBefore = m; anLabels(); });
 function initAnalysis() {
   const D = S.dem; if (!D) return;
   if (S.elAuto || !$('#elbrk').value.trim()) { $('#elstep').value = C.niceStep(D.zmax - D.zmin); fillElAuto(); S.elAuto = true; }
